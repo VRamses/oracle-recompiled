@@ -1,3 +1,3 @@
-# Publico e multiplataforma: texto em LF para os scripts bash e os patches
-# aplicarem igual em Windows (MSYS), Linux e macOS.
+# Public and cross-platform: text as LF so the bash scripts and the patches
+# apply the same way on Windows (MSYS), Linux and macOS.
 * text=auto eol=lf

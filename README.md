@@ -51,6 +51,23 @@ locally:
 
 Details, prerequisites and the exact patch order: [`platform3ds/README.md`](platform3ds/README.md).
 
+### What the app writes on the SD card
+
+Nothing leaves the console. The 3DS build has no network code (no socket, no
+netplay, no HTTP client), there is no telemetry and no analytics anywhere in the
+port, and these four paths are the only things it touches on the card:
+
+| path | what |
+|---|---|
+| `sdmc:/3ds/oracle/oracle_of_<game>.gbc.sav` | your save file: the 8 KB of battery RAM, written when the game saves |
+| `sdmc:/3ds/oracle/hud.cfg` | the three HUD preferences (language, quality, pan), written when you change one |
+| `sdmc:/gbrt-boot.log` | the boot log, rewritten on every start |
+
+Delete any of them and the app rebuilds it on the next run; none of them is
+needed to boot. The backend also implements save states (`state.bin`, same
+folder, same format as the desktop platforms), but the app has no button wired
+to them yet, so the file is never created today.
+
 ## Screenshots
 
 | Oracle of Ages | Oracle of Seasons |
