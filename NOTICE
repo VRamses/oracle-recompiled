@@ -1,0 +1,27 @@
+NOTICE
+=====
+
+This project is a derived work built on top of:
+
+- sp00nznet/oracle-recompiled
+  (https://github.com/sp00nznet/oracle-recompiled)
+  The Oracle of Ages / Oracle of Seasons static recompilation projects,
+  licensed under the MIT License (see LICENSE).
+
+- sp00nznet/gb-recompiled (a fork of arcanite24/gb-recompiled)
+  (https://github.com/sp00nznet/gb-recompiled)
+  The Game Boy recompiler and runtime, used here as the `gbrecomp/` git
+  submodule.
+
+- Stewmath/oracles-disasm
+  (https://github.com/Stewmath/oracles-disasm)
+  The Oracle of Ages / Oracle of Seasons disassembly, used only at build time
+  to generate the HUD item/ring name and icon tables (via `tools/*.mjs`). It is
+  not distributed in this repository; each user clones it locally.
+
+This repository distributes source code and tooling only. It contains no ROMs,
+no save files and no game assets. The Oracle games, their artwork and their text
+remain the property of Nintendo / Capcom. You must supply your own legally
+obtained ROM to use this project.
+
+The New 3DS / New 2DS port lives in `platform3ds/`.

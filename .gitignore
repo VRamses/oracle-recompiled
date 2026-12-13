@@ -1,0 +1,86 @@
+# Build artifacts
+build/
+build-*/
+*.o
+*.obj
+*.a
+*.lib
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Recompiler output — regenerate locally from your own ROMs via gbrecomp/recompiler/
+# (The recompiler derives these names from the ROM filename.)
+ages/oracle_of_ages.c
+ages/oracle_of_ages.h
+ages/oracle_of_ages_rom.c
+ages/oracle_of_ages_main.c
+seasons/oracle_of_seasons.c
+seasons/oracle_of_seasons.h
+seasons/oracle_of_seasons_rom.c
+seasons/oracle_of_seasons_main.c
+
+# ROMs (never commit; supply your own legally obtained copies)
+roms/
+*.gb
+*.gbc
+*.zip
+
+# Save data, save states, runtime config
+*.sav
+*.rtc
+savestate.bin
+bindings.cfg
+*.ini
+
+# Debug / capture output
+*.log
+*.trace
+*.bmp
+*.ppm
+*.png
+!docs/**/*.png
+!screenshots/**/*.png
+!assets/**/*.png
+
+# Editor / IDE / agent state
+.vscode/
+.vs/
+.idea/
+.claude/
+.agent/
+*.swp
+*.swo
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Local launch scripts
+*.bat
+
+# --- Port 3DS: dados de jogo e artefatos regenerados (nunca a ROM) ---
+# O desmonte (Stewmath/oracles-disasm) e clonado pelo usuario; a ROM e dele.
+oracles-disasm/
+out/
+tmpgen/
+tmpgen-s/
+*.bak
+*.bak-*
+*.wav
+
+# Tabelas geradas por tools/*.mjs a partir do desmonte (nao vao no repo)
+platform3ds/hud/hud_item_icons.c
+platform3ds/hud/hud_item_icons.h
+platform3ds/hud/hud_item_names.c
+platform3ds/hud/hud_item_names.h
+platform3ds/hud/hud_ring_names.c
+platform3ds/hud/hud_ring_names.h
+platform3ds/hud/t.c
+
+# Notas de trabalho locais (nao fazem parte do projeto publicado)
+COMO-TESTAR.md
+ENTREGA.md
+PLANO.md
+RELATORIO-MADRUGADA.md
