@@ -575,3 +575,26 @@ int oracle_read_hud_state(GBContext* ctx, hud_state_t* st)
 
     return ORACLE_HUD_LIDO | ORACLE_HUD_LIDO_OK;
 }
+
+void oracle_diag_abertura(GBContext* ctx, oracle_diag_t* d)
+{
+    if (!d) return;
+    memset(d, 0, sizeof(*d));
+
+    if (!ctx || !ctx->wram) {
+        d->vida_cur = -1;
+        d->vida_max = -1;
+        return;
+    }
+
+    d->vida_cur  = (int)rd(ctx, A_HEARTS_CUR);
+    d->vida_max  = (int)rd(ctx, A_HEARTS_MAX);
+    d->rupees_lo = (int)rd(ctx, A_RUPEES_LO);
+    d->rupees_hi = (int)rd(ctx, (uint16_t)(A_RUPEES_LO + 1));
+    d->grupo     = (int)rd(ctx, A_GROUP);
+    d->sala      = (int)rd(ctx, A_ROOM);
+    d->dungeon   = (int)rd(ctx, A_DUNGEON);
+    d->item_a    = (int)rd(ctx, A_ITEM_A);
+    d->item_b    = (int)rd(ctx, A_ITEM_B);
+    d->anel      = (int)rd(ctx, A_RING_ACTIVE);
+}

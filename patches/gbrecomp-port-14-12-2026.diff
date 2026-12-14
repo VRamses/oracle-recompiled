@@ -42,6 +42,107 @@ index 3578d65..754b480 100644
      main_ss << "    // Initialize SDL2 platform with 3x scaling\n";
      main_ss << "    if (!gb_platform_init(3)) {\n";
      main_ss << "        fprintf(stderr, \"Failed to initialize platform\\n\");\n";
+diff --git a/recompiler/src/generator.cpp b/recompiler/src/generator.cpp
+index 647c5bc..b9f7083 100644
+--- a/recompiler/src/generator.cpp
++++ b/recompiler/src/generator.cpp
+@@ -76,9 +76,12 @@ public:
+             std::cout << "\nAnalyzing control flow...\n";
+         }
+         
+-        // Detect standard HRAM DMA routine
+-        // Routine: LDH (46),A; LD A,28; DEC A; JR NZ,-3; RET
+-        // Hex: E0 46 3E 28 3D 20 FD C9
++        // Detect standard HRAM DMA routine.
++        // Routine: [LD A,page;] LDH (46),A; LD A,28; DEC A; JR NZ,-3; RET
++        // The overlay has to begin where the routine begins in HRAM: when the
++        // two bytes right before the "LDH (46),A ... RET" suffix are
++        // "LD A,n", include them, otherwise the overlay drops that load and
++        // executes LDH (46),A with whatever A holds (see main.cpp).
+         AnalyzerOptions analyzer_opts;
+         // analyzer_opts.verbose = opts_.verbose; // analyzer options doesn't have verbose
+         analyzer_opts.trace_log = false; // can be enabled if needed
+@@ -89,19 +92,25 @@ public:
+         auto it = std::search(data.begin(), data.end(), pattern.begin(), pattern.end());
+         if (it != data.end()) {
+              size_t rom_idx = std::distance(data.begin(), it);
+-             uint8_t bank = rom_idx / 0x4000;
+-             uint16_t offset = rom_idx % 0x4000;
++             size_t overlay_start = rom_idx;
++             size_t overlay_size = pattern.size();
++             if (rom_idx >= 2 && data[rom_idx - 2] == 0x3E) {
++                 overlay_start = rom_idx - 2;
++                 overlay_size += 2;
++             }
++             uint8_t bank = overlay_start / 0x4000;
++             uint16_t offset = overlay_start % 0x4000;
+              if (bank > 0) offset += 0x4000;
+             
+              if (opts_.verbose) {
+-                 std::cout << "Detected OAM DMA routine at ROM 0x" << std::hex << rom_idx 
++                 std::cout << "Detected OAM DMA routine at ROM 0x" << std::hex << overlay_start 
+                            << " (Bank " << (int)bank << ":0x" << offset << "). Mapping to HRAM 0xFF80.\n" << std::dec;
+              }
+              
+              AnalyzerOptions::RamOverlay overlay;
+              overlay.ram_addr = 0xFF80;
+              overlay.rom_addr = AnalysisResult::make_addr(bank, offset);
+-             overlay.size = 8;
++             overlay.size = overlay_size;
+              analyzer_opts.ram_overlays.push_back(overlay);
+         }
+ 
+diff --git a/recompiler/src/main.cpp b/recompiler/src/main.cpp
+index 28c6486..d656b15 100644
+--- a/recompiler/src/main.cpp
++++ b/recompiler/src/main.cpp
+@@ -219,25 +219,40 @@ int main(int argc, char* argv[]) {
+     analyze_opts.aggressive_scan = aggressive_scan;
+     analyze_opts.trace_file_path = trace_file_path;
+ 
+-    // Detect standard HRAM DMA routine
+-    // Routine: LDH (46),A; LD A,28; DEC A; JR NZ,-3; RET
++    // Detect standard HRAM DMA routine.
++    //
++    // Routine: [LD A,page;] LDH (46),A; LD A,28; DEC A; JR NZ,-3; RET
++    // In this game the routine is copied to HRAM 0xFF80 at boot and starts
++    // with "LD A,$CB" (page $CB), so the bytes before LDH (46),A are part of
++    // it. The overlay has to begin where the routine begins in HRAM: if the
++    // two bytes right before the suffix are "LD A,n", include them. Matching
++    // only the suffix mapped 0xFF80 to "LDH (46),A ..." and dropped the
++    // "LD A,n", so every call made with rom_bank==0 ran LDH (46),A with
++    // whatever A held (0 during room transitions) and DMA'd page 0 over the
++    // 160-byte OAM, replacing the sprites with ROM bytes.
+     const std::vector<uint8_t> pattern = {0xE0, 0x46, 0x3E, 0x28, 0x3D, 0x20, 0xFD, 0xC9};
+     const std::vector<uint8_t>& data = rom.bytes();
+     
+     auto it = std::search(data.begin(), data.end(), pattern.begin(), pattern.end());
+     if (it != data.end()) {
+             size_t rom_idx = std::distance(data.begin(), it);
+-            uint8_t bank = rom_idx / 0x4000;
+-            uint16_t offset = rom_idx % 0x4000;
++            size_t overlay_start = rom_idx;
++            size_t overlay_size = pattern.size();
++            if (rom_idx >= 2 && data[rom_idx - 2] == 0x3E) {
++                overlay_start = rom_idx - 2;
++                overlay_size += 2;
++            }
++            uint8_t bank = overlay_start / 0x4000;
++            uint16_t offset = overlay_start % 0x4000;
+             if (bank > 0) offset += 0x4000;
+         
+-            std::cout << "Detected OAM DMA routine at ROM 0x" << std::hex << rom_idx 
++            std::cout << "Detected OAM DMA routine at ROM 0x" << std::hex << overlay_start 
+                         << " (Bank " << (int)bank << ":0x" << offset << "). Mapping to HRAM 0xFF80.\n" << std::dec;
+             
+             gbrecomp::AnalyzerOptions::RamOverlay overlay;
+             overlay.ram_addr = 0xFF80;
+             overlay.rom_addr = gbrecomp::AnalysisResult::make_addr(bank, offset);
+-            overlay.size = 8;
++            overlay.size = overlay_size;
+             analyze_opts.ram_overlays.push_back(overlay);
+     }
+ 
 diff --git a/runtime/include/audio.h b/runtime/include/audio.h
 index 04f2679..9c7cc87 100644
 --- a/runtime/include/audio.h
@@ -137,7 +238,7 @@ index 03aed26..c9eb560 100644
   * CPU State
   * ========================================================================== */
 diff --git a/runtime/include/ppu.h b/runtime/include/ppu.h
-index 2f22e55..7f304b0 100644
+index 2f22e55..4814c90 100644
 --- a/runtime/include/ppu.h
 +++ b/runtime/include/ppu.h
 @@ -172,6 +172,14 @@ void ppu_reset(GBPPU* ppu);
@@ -155,6 +256,30 @@ index 2f22e55..7f304b0 100644
  /**
   * @brief Read LCD register
   */
+@@ -202,6 +210,23 @@ const uint32_t* ppu_get_framebuffer(GBPPU* ppu);
+  */
+ void ppu_render_scanline(GBPPU* ppu, GBContext* ctx);
+ 
++/*
++ * Diagnostico de fidelidade: tabelas por linha com o que o PPU leu ao pintar
++ * cada linha do ultimo quadro, e marcacao das linhas em que o jogo mudou
++ * VRAM/OAM/paleta/registradores no meio do quadro. Sao 576 B de RAM e tres
++ * escritas por linha, e existem para o comparador do PC (binjgb) redesenhar o
++ * mesmo quadro linha a linha. O despejo do aparelho carrega as quatro tabelas
++ * no fim do arquivo, senao o comparador nao sabe onde o jogo cortou a tela.
++ *
++ * A marcacao de linha suja so vale enquanto ha despejo pedido; no build de PC
++ * com GBRT_ROWLOG ela vale sempre, porque a ferramenta compara com o hwtrace.
++ */
++extern uint8_t gbrt_row_scy[GB_SCREEN_HEIGHT];
++extern uint8_t gbrt_row_scx[GB_SCREEN_HEIGHT];
++extern uint8_t gbrt_row_lcdc[GB_SCREEN_HEIGHT];
++extern uint8_t gbrt_row_sujo[GB_SCREEN_HEIGHT];
++void gbrt_marca_sujo(GBContext* ctx);
++
+ #ifdef __cplusplus
+ }
+ #endif
 diff --git a/runtime/src/audio.c b/runtime/src/audio.c
 index 1b839d5..fdd0bdc 100644
 --- a/runtime/src/audio.c
@@ -478,10 +603,119 @@ index 1b839d5..fdd0bdc 100644
  }
  
 diff --git a/runtime/src/gbrt.c b/runtime/src/gbrt.c
-index d660fdf..08ad142 100644
+index d660fdf..a01c47f 100644
 --- a/runtime/src/gbrt.c
 +++ b/runtime/src/gbrt.c
-@@ -1224,6 +1224,9 @@ static void gb_dma_tick(GBContext* ctx, uint32_t cycles) {
+@@ -457,6 +457,61 @@ bool gb_context_save_ram(GBContext* ctx) {
+ /* Forward declaration - defined in Timing section below */
+ static inline void gb_sync(GBContext* ctx);
+ 
++/* OAM DMA copiado de uma vez, no instante em que o jogo escreve 0xFF46.
++ *
++ * O hardware leva 640 T-cycles para as 160 copias, e nesse intervalo so a HRAM
++ * responde: o resto do barramento devolve 0xFF nas leituras e engole as
++ * escritas. O jogo espera esse tempo dentro da HRAM, num laco de 40 voltas que
++ * dura exatamente os mesmos 640 T-cycles.
++ *
++ * Copiar na hora e o mesmo que o hardware faz do ponto de vista da CPU: ela nao
++ * ve o transferimento pelo meio, e o resultado final e identico. O que nao se
++ * faz aqui e deixar ctx->dma.active ligado depois de voltar, porque era isso
++ * que estragava o OAM (sprite fantasma na tela) e quebrava o quadro.
++ *
++ * Medido no New 2DS em 13/12/2026, com dois builds do mesmo port:
++ *   - DMA progressivo + laco de espera interpretado: cpu 16.976 a 25.357 us por
++ *     quadro, 37,0 e 27,6 fps;
++ *   - DMA progressivo + atalho que pulava o laco: cpu 6.311 us, mas a CPU
++ *     seguia com o DMA ativo e perdia escritas fora da HRAM.
++ * Aqui ficam as duas coisas boas: a copia completa antes de voltar, entao nao
++ * existe janela de barramento, e o laco nao e interpretado, entao nao custa
++ * quadro. */
++static void gb_oam_dma_agora(GBContext* ctx, uint8_t page) {
++    int i;
++
++    for (i = 0; i < 160; i++) {
++        uint16_t src_addr = (uint16_t)(((uint16_t)page << 8) | (uint16_t)i);
++        uint8_t byte;
++
++        if (src_addr < 0x8000) {
++            if (src_addr < 0x4000) {
++                byte = ctx->rom[src_addr];
++            } else {
++                byte = ctx->rom[(ctx->rom_bank * 0x4000) + (src_addr - 0x4000)];
++            }
++        } else if (src_addr < 0xA000) {
++            byte = ctx->vram[src_addr - 0x8000];
++        } else if (src_addr < 0xC000) {
++            byte = ctx->eram ? ctx->eram[(ctx->ram_bank * 0x2000) + (src_addr - 0xA000)] : 0xFF;
++        } else if (src_addr < 0xE000) {
++            if (src_addr < 0xD000) {
++                byte = ctx->wram[src_addr - 0xC000];
++            } else {
++                byte = ctx->wram[(ctx->wram_bank * 0x1000) + (src_addr - 0xD000)];
++            }
++        } else {
++            byte = 0xFF;
++        }
++        ctx->oam[i] = byte;
++    }
++
++    ctx->dma.source_high = page;
++    ctx->dma.progress = 160;
++    ctx->dma.cycles_remaining = 0;
++    ctx->dma.active = 0;
++}
++
+ uint8_t gb_read8(GBContext* ctx, uint16_t addr) {
+     /* During OAM DMA, only HRAM (0xFF80-0xFFFE) is accessible */
+     if (ctx->dma.active && !(addr >= 0xFF80 && addr < 0xFFFF)) {
+@@ -577,6 +632,15 @@ void gb_write8(GBContext* ctx, uint16_t addr, uint8_t value) {
+     if (ctx->dma.active && !(addr >= 0xFF80 && addr < 0xFFFF)) {
+         return;  /* Bus conflict - write ignored */
+     }
++
++    /* Diagnostico: anota a linha em que o jogo mexeu no que o desenho le, para
++     * o comparador saber quais linhas foram pintadas antes da mudanca (e
++     * portanto nao podem ser comparadas com o estado do fim). No aparelho a
++     * funcao volta na hora quando nao ha despejo pedido. */
++    if ((addr >= 0x8000 && addr < 0xA000) || (addr >= 0xFE00 && addr < 0xFEA0) ||
++        (addr >= 0xFF68 && addr <= 0xFF6B)) {
++        gbrt_marca_sujo(ctx);
++    }
+     
+     /* MBC Write Handling */
+     if (addr < 0x8000) {
+@@ -887,12 +951,11 @@ void gb_write8(GBContext* ctx, uint16_t addr, uint8_t value) {
+             return; 
+         }
+         if (addr == 0xFF46) {
+-             /* OAM DMA: Start transfer (takes 160 M-cycles = 640 T-cycles) */
+-             /* Prevent DMA from invalid regions if needed, but hardware allows it (reads FF/garbage) */
+-             ctx->dma.source_high = value;
+-             ctx->dma.progress = 0;
+-             ctx->dma.cycles_remaining = 640;
+-             ctx->dma.active = 1;
++             /* OAM DMA: as 160 copias acontecem aqui, antes de voltar (ver
++              * gb_oam_dma_agora). Deixar ctx->dma.active ligado depois deste
++              * ponto e o que fazia a CPU perder leitura e escrita fora da HRAM
++              * enquanto o jogo seguia rodando. */
++             gb_oam_dma_agora(ctx, value);
+              return;
+         }
+         if (addr == 0xFF02 && (value & 0x80)) {
+@@ -935,6 +998,12 @@ void gb_write8(GBContext* ctx, uint16_t addr, uint8_t value) {
+         // if (addr >= 0xFF80 && addr <= 0xFF8F) {
+         //      DBG_GENERAL("Writing to HRAM[%04X]: %02X", addr, value);
+         // }
++#ifdef GBRT_OAMDBG
++        if (addr <= 0xFF85) {
++            fprintf(stderr, "[HRAMW] addr=%04X value=%02X q=%lu\n",
++                    addr, value, (unsigned long)(ctx->cycles / 70224UL));
++        }
++#endif
+         ctx->hram[addr - 0xFF80] = value; return; 
+     }
+     if (addr == 0xFFFF) { ctx->io[0x80] = value; return; }
+@@ -1224,6 +1293,9 @@ static void gb_dma_tick(GBContext* ctx, uint32_t cycles) {
  }
  
  void gb_tick(GBContext* ctx, uint32_t cycles) {
@@ -491,7 +725,7 @@ index d660fdf..08ad142 100644
      static uint32_t last_log = 0;
      
      // Check limit
-@@ -1321,6 +1324,9 @@ void gb_tick(GBContext* ctx, uint32_t cycles) {
+@@ -1321,6 +1393,9 @@ void gb_tick(GBContext* ctx, uint32_t cycles) {
      if (ctx->frame_done || (ctx->ime && (ctx->io[0x0F] & ctx->io[0x80] & 0x1F))) ctx->stopped = 1;
      if (ctx->apu) gb_audio_step(ctx, cycles);
      if (ctx->ime_pending) { ctx->ime = 1; ctx->ime_pending = 0; }
@@ -501,7 +735,7 @@ index d660fdf..08ad142 100644
  }
  
  void gb_handle_interrupts(GBContext* ctx) {
-@@ -1358,6 +1364,51 @@ void gb_handle_interrupts(GBContext* ctx) {
+@@ -1358,6 +1433,51 @@ void gb_handle_interrupts(GBContext* ctx) {
   * Execution
   * ========================================================================== */
  
@@ -553,7 +787,7 @@ index d660fdf..08ad142 100644
  uint32_t gb_run_frame(GBContext* ctx) {
      gb_reset_frame(ctx);
      uint32_t start = ctx->cycles;
-@@ -1375,7 +1426,14 @@ uint32_t gb_run_frame(GBContext* ctx) {
+@@ -1375,7 +1495,14 @@ uint32_t gb_run_frame(GBContext* ctx) {
  #endif
  
      while (!ctx->frame_done) {
@@ -568,7 +802,7 @@ index d660fdf..08ad142 100644
          
          /* Check for HALT exit condition (even if IME=0).
           * Don't exit halt during speed switch (countdown handles that). */
-@@ -1386,8 +1444,18 @@ uint32_t gb_run_frame(GBContext* ctx) {
+@@ -1386,8 +1513,18 @@ uint32_t gb_run_frame(GBContext* ctx) {
          }
          
          ctx->stopped = 0;
@@ -588,7 +822,7 @@ index d660fdf..08ad142 100644
          gb_sync(ctx);
      }
      return ctx->cycles - start;
-@@ -1429,7 +1497,14 @@ uint32_t gb_step(GBContext* ctx) {
+@@ -1429,7 +1566,14 @@ uint32_t gb_step(GBContext* ctx) {
      }
  
      uint32_t start = ctx->cycles;
@@ -604,7 +838,7 @@ index d660fdf..08ad142 100644
  }
  
 diff --git a/runtime/src/interpreter.c b/runtime/src/interpreter.c
-index ed6f435..33de1d5 100644
+index ed6f435..1f1e105 100644
 --- a/runtime/src/interpreter.c
 +++ b/runtime/src/interpreter.c
 @@ -89,6 +89,11 @@ static void set_reg8(GBContext* ctx, uint8_t idx, uint8_t val) {
@@ -632,8 +866,33 @@ index ed6f435..33de1d5 100644
          
          /* Debug logging */
          (void)instructions_executed; /* Avoid unused warning */
+@@ -188,8 +199,22 @@ void gb_interpret(GBContext* ctx, uint16_t addr) {
+             return;
+         }
+ 
+-        /* HRAM DMA Interception */
+-        /* Check for standard HRAM DMA routine: LDH (0xFF46), A */
++        /* Atalho do DMA de OAM: LDH (0xFF46),A escrito dentro da HRAM.
++         *
++         * O jogo dispara a copia de sprites por uma rotina na HRAM e espera o
++         * transferimento num laco (LD A,$28 / DEC A / JR NZ) que dura os mesmos
++         * 640 T-cycles do DMA. Esse laco existe para a CPU nao sair da HRAM
++         * enquanto o barramento esta tomado, e no aparelho ele custa caro se
++         * for interpretado: medido no New 2DS em 13/12/2026, o laco
++         * interpretado levou o cpu por quadro de 6,3 ms para 17,0 e 25,4 ms e o
++         * jogo de 58 fps para 37,0 e depois 27,6 fps.
++         *
++         * Hoje o gb_write8(0xFF46) faz as 160 copias na hora e volta com
++         * ctx->dma.active desligado (ver gb_oam_dma_agora em gbrt.c), entao
++         * pular o laco nao deixa janela de barramento nenhuma: quando este
++         * atalho devolve, o OAM ja esta completo e nenhuma leitura ou escrita
++         * do jogo e perdida. Foi a versao anterior, com o DMA progressivo
++         * ligado, que estragava o OAM. */
+         if (ctx->pc >= 0xFF80 && ctx->pc <= 0xFFFE) {
+              // DBG_GENERAL("Interpreter: Executing HRAM at 0x%04X", ctx->pc);
+              // if (ctx->pc == 0xFFB6) {
 diff --git a/runtime/src/platform_3ds.c b/runtime/src/platform_3ds.c
-index 9d2157a..e120789 100644
+index 9d2157a..8c455b1 100644
 --- a/runtime/src/platform_3ds.c
 +++ b/runtime/src/platform_3ds.c
 @@ -1,15 +1,15 @@
@@ -836,7 +1095,7 @@ index 9d2157a..e120789 100644
      }
  }
  
-@@ -104,115 +203,1411 @@ static void xb_on_audio_sample(GBContext* ctx, int16_t left, int16_t right)
+@@ -104,115 +203,1537 @@ static void xb_on_audio_sample(GBContext* ctx, int16_t left, int16_t right)
  {
      (void)ctx;
      int nw = (g_aw + 1) & (ARING - 1);
@@ -848,6 +1107,15 @@ index 9d2157a..e120789 100644
  }
  
 -/* --- Battery RAM (SRAM) — sdmc:/3ds/linksawakening/<rom>.sav ----------- */
++/* Quantas amostras estao no anel esperando o DSP. Cada 32,8 amostras sao 1 ms
++ * de som que ja foi gerado e ainda nao foi tocado, entao este numero e a
++ * latencia de audio que o port tem naquele instante: anel grande quer dizer som
++ * atrasado em relacao ao que aparece na tela. */
++static int audio_anel_nivel(void)
++{
++    return (g_aw - g_ar) & (ARING - 1);
++}
++
 +/* --- Tom sintetico: teste de som sem ROM -------------------------------
 + * Com g_tom_modo != 0 o backend ignora a APU do jogo e enche o mesmo anel com
 + * uma senoide gerada aqui. Serve para provar no aparelho, sem ROM nenhuma, que
@@ -861,7 +1129,8 @@ index 9d2157a..e120789 100644
 +static uint64_t g_tom_inicio   = 0;
 +static unsigned long long g_tom_geradas = 0;
 +static uint32_t g_tom_fase     = 0;
-+
+ 
+-#define SAVE_DIR "sdmc:/3ds/linksawakening"
 +/* Seno de 64 pontos, amplitude 8192 = 1/4 do fundo de escala. */
 +static const int16_t g_seno[64] = {
 +         0,    803,   1598,   2378,   3135,   3862,   4551,   5197,
@@ -873,17 +1142,22 @@ index 9d2157a..e120789 100644
 +     -8192,  -8153,  -8035,  -7839,  -7568,  -7225,  -6811,  -6333,
 +     -5793,  -5197,  -4551,  -3862,  -3135,  -2378,  -1598,   -803,
 +};
-+
+ 
+-static void save_path(char* out, size_t n, const char* rom, const char* suffix)
 +/* modo: 0 desliga, 1 ambos 440, 2 so esquerda, 3 so direita, 4 ambos 1000,
 + * 5 varredura de um lado para o outro a cada segundo, 6 silencio. */
 +void gb_platform_tom(int modo)
-+{
+ {
+-    const char* base = rom ? rom : "rom";
+-    for (const char* p = base; *p; ++p)
+-        if (*p == '/' || *p == '\\') base = p + 1;
+-    snprintf(out, n, "%s/%s%s", SAVE_DIR, base, suffix);
 +    g_tom_modo = modo;
 +    g_tom_fase = 0;
 +    g_tom_inicio = 0;
 +    g_tom_geradas = 0;
-+}
-+
+ }
+ 
 +int gb_platform_audio_ok(void) { return g_audio_ok; }
 +
 +unsigned gb_platform_audio_dropped(void)
@@ -930,27 +1204,21 @@ index 9d2157a..e120789 100644
 +
 +static char g_save_dir[192] = "sdmc:/3ds/oracle";
 +static sram_t g_sram;                      /* ~66 KB em .bss */
- 
--#define SAVE_DIR "sdmc:/3ds/linksawakening"
++
 +void gb_platform_set_save_dir(const char* path)
 +{
 +    if (!path || !*path) return;
 +    snprintf(g_save_dir, sizeof(g_save_dir), "%s", path);
 +}
- 
--static void save_path(char* out, size_t n, const char* rom, const char* suffix)
++
 +/* Recado curto no rodape do HUD: e a prova visivel no aparelho de que o save
 + * foi lido ou gravado, sem precisar de terminal. */
 +static void sram_recado(const char* texto)
- {
--    const char* base = rom ? rom : "rom";
--    for (const char* p = base; *p; ++p)
--        if (*p == '/' || *p == '\\') base = p + 1;
--    snprintf(out, n, "%s/%s%s", SAVE_DIR, base, suffix);
++{
 +    snprintf(g_status_text, sizeof(g_status_text), "%s", texto);
 +    g_status_until_ms = osGetTime() + 3000;
- }
- 
++}
++
 +/* Os callbacks do runtime existem para o gb_context_destroy() gravar a RAM na
 + * saida. O caminho do arquivo vem do g_sram, que ja foi montado com o nome
 + * fixo do jogo, e nao do titulo do cabecalho (que tem byte invalido). */
@@ -1107,7 +1375,11 @@ index 9d2157a..e120789 100644
 +}
 +
 +static void sd_zera(void)
-+{
+ {
+-    int idx = (x * TOP_H + (TOP_H - 1 - y)) * 3;
+-    fb[idx + 0] = b;
+-    fb[idx + 1] = g;
+-    fb[idx + 2] = r;
 +    g_sd_despejo_n = g_sd_despejo_pior = g_sd_despejo_ultimo = g_sd_despejo_soma = 0;
 +    g_sd_save_n = g_sd_save_pior = g_sd_save_ultimo = g_sd_save_soma = 0;
 +}
@@ -1173,17 +1445,21 @@ index 9d2157a..e120789 100644
 +/* Chamado no fim do bloco, junto com a zeragem das fases: sem isso as diferencas
 + * do proximo quadro sairiam negativas. */
 +static void lento_zera(void)
- {
--    int idx = (x * TOP_H + (TOP_H - 1 - y)) * 3;
--    fb[idx + 0] = b;
--    fb[idx + 1] = g;
--    fb[idx + 2] = r;
++{
 +    /* Antes de zerar: o pior quadro do bloco, com a fase que estourou. */
 +    if (g_lento_w_total) {
 +        boot_log("lento-pior: total %u us, cpu %u, audio %u, desenho %u, swap %u, espera %u, resto %u, hud %u, interp %u",
 +                 g_lento_w_total, g_lento_w_cpu, g_lento_w_audio, g_lento_w_desenho,
 +                 g_lento_w_swap, g_lento_w_espera, g_lento_w_resto, g_lento_w_hud,
 +                 g_lento_w_interp);
++        /* A sala do pior quadro: e o que liga o numero a cena que ele estava
++         * vendo, sem depender de ele lembrar depois. */
++        if (g_ctx) {
++            oracle_diag_t d;
++            oracle_diag_abertura(g_ctx, &d);
++            boot_log("lento-sala: sala %d do grupo %d, dungeon %d",
++                     d.sala, d.grupo, d.dungeon);
++        }
 +    }
 +    g_lento_cpu = g_lento_audio = g_lento_desenho = g_lento_espera = 0;
 +    g_lento_resto = g_lento_hud = g_lento_interp = g_lento_swap = 0;
@@ -1246,6 +1522,35 @@ index 9d2157a..e120789 100644
 +    }
 +}
 +
++/* --- Retrato da tela de cima, pedido junto com o despejo do PPU -----------
++ *
++ * O despejo do ppu.c guarda o framebuffer do GBC: 160x144 indices de cor. Uma
++ * mancha que nasce depois dele (ampliacao, formato de pixel, painel) nao
++ * aparece em comparacao de pixel nenhuma. Aqui, no mesmo pedido de L+R, os 12
++ * quadros seguintes gravam tambem o buffer inteiro da tela de cima, na forma
++ * exata em que ele vai para o painel: 400 x 240 com 3 bytes por pixel, 288.000
++ * bytes por quadro. Serve para dizer, sem duvida, se a mancha esta no que o
++ * port mandou desenhar ou depois disso.
++ *
++ * So o caminho sincrono grava (o build que sai usa GBRT_BLIT_THREAD 0). */
++static int g_painel_restam = 0;
++
++static void painel_grava(const uint8_t* fb)
++{
++    char caminho[64];
++    FILE* f;
++    int idx = 12 - g_painel_restam;
++
++    snprintf(caminho, sizeof(caminho), "sdmc:/gbrt-dump/topo%03d.bin", idx);
++    f = fopen(caminho, "wb");
++    if (!f) {
++        g_painel_restam = 0;
++        return;
++    }
++    (void)fwrite(fb, 1, (size_t)TOP_W * TOP_H * 3, f);
++    fclose(f);
++}
++
 +#if GBRT_BLIT_THREAD
 +static Thread      g_blit_thread;
 +static LightEvent  g_blit_tem_servico;   /* laco -> thread */
@@ -1298,6 +1603,7 @@ index 9d2157a..e120789 100644
 +static void blit_worker(void* arg)
 +{
 +    (void)arg;
++
 +    while (!g_blit_sair) {
 +        LightEvent_Wait(&g_blit_tem_servico);
 +        LightEvent_Clear(&g_blit_tem_servico);
@@ -1352,6 +1658,7 @@ index 9d2157a..e120789 100644
 +#define LOG_INTERP_MAX 8
 +static uint16_t g_interp_pc[LOG_INTERP_MAX];
 +static uint8_t  g_interp_bank[LOG_INTERP_MAX];
++static uint32_t g_interp_vezes[LOG_INTERP_MAX];   /* quantas entradas em cada um */
 +static int      g_interp_n;
 +
 +uint32_t gbrt_profile_now(void) { return (uint32_t)svcGetSystemTick(); }
@@ -1359,11 +1666,18 @@ index 9d2157a..e120789 100644
 +void gbrt_profile_interp(uint16_t addr, uint8_t bank)
 +{
 +    for (int i = 0; i < g_interp_n; i++) {
-+        if (g_interp_pc[i] == addr && g_interp_bank[i] == bank) return;
++        if (g_interp_pc[i] == addr && g_interp_bank[i] == bank) {
++            /* Contar, e nao so listar: um endereco que aparece 4000 vezes no
++             * bloco e o buraco que engasga o quadro; um que aparece duas vezes
++             * e frio e nao justifica mexer em nada. */
++            g_interp_vezes[i]++;
++            return;
++        }
 +    }
 +    if (g_interp_n < LOG_INTERP_MAX) {
 +        g_interp_pc[g_interp_n] = addr;
 +        g_interp_bank[g_interp_n] = bank;
++        g_interp_vezes[g_interp_n] = 1;
 +        g_interp_n++;
 +    }
 +}
@@ -1396,14 +1710,6 @@ index 9d2157a..e120789 100644
  
 -    uint8_t* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
 -    if (!fb) return;
--
--    for (int gy = 0; gy < GB_H; ++gy) {
--        for (int gx = 0; gx < GB_W; ++gx) {
--            uint32_t p = framebuffer[gy * GB_W + gx];
--            uint8_t r = (p >> 16) & 0xFF;
--            uint8_t g = (p >>  8) & 0xFF;
--            uint8_t b = (p      ) & 0xFF;
--            fb_plot(fb, g_off_x + gx, g_off_y + gy, r, g, b);
 +#if GBRT_BLIT_THREAD
 +    /* Caminho com thread: um quadro de atraso. Aqui se apresenta o que a thread
 +     * desenhou para o quadro anterior e se entrega a ela o quadro atual. O
@@ -1420,7 +1726,14 @@ index 9d2157a..e120789 100644
 +
 +        gfxFlushBuffers();
 +        gfxScreenSwapBuffers(GFX_TOP, true);
-+
+ 
+-    for (int gy = 0; gy < GB_H; ++gy) {
+-        for (int gx = 0; gx < GB_W; ++gx) {
+-            uint32_t p = framebuffer[gy * GB_W + gx];
+-            uint8_t r = (p >> 16) & 0xFF;
+-            uint8_t g = (p >>  8) & 0xFF;
+-            uint8_t b = (p      ) & 0xFF;
+-            fb_plot(fb, g_off_x + gx, g_off_y + gy, r, g, b);
 +        uint8_t* fb_thread = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
 +        if (!fb_thread) {
 +            static int avisou_thread = 0;
@@ -1445,9 +1758,9 @@ index 9d2157a..e120789 100644
 +        ++g_frame_count;
 +        hud_tick();
 +        return;
-+    }
+     }
 +#endif
-+
+ 
 +    uint8_t* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
 +    if (!fb) {
 +        /* Sem framebuffer a tela de cima fica preta: registra uma vez para nao
@@ -1457,8 +1770,8 @@ index 9d2157a..e120789 100644
 +        g_f_desenho += agora_tique() - t_audio;
 +        ++g_f_quadros;
 +        return;
-     }
- 
++    }
++
 +    /* Caminho sincrono: limpa a moldura (so na primeira vez que o buffer
 +     * aparece) e desenha a area do jogo ampliada 1,5x com vizinho mais proximo,
 +     * que mantem o pixel do GBC duro.
@@ -1472,6 +1785,13 @@ index 9d2157a..e120789 100644
 +     * buffer em ~8,7 ms e a varredura o pega no vblank de 16,7 ms: 8 ms de folga,
 +     * fase sempre igual. */
 +    blit_escala(fb, framebuffer);
++
++    /* O retrato da tela de cima sai do mesmo pedido de L+R e no mesmo quadro do
++     * despejo do PPU: q000.bin e topo000.bin sao o mesmo quadro. */
++    if (g_painel_restam > 0) {
++        painel_grava(fb);
++        g_painel_restam--;
++    }
 +
 +    uint64_t t_fase = agora_tique();
      gfxFlushBuffers();
@@ -1524,13 +1844,25 @@ index 9d2157a..e120789 100644
 +static hud_state_t       g_hud_teste;   /* so para saber se o jogo ja comecou */
 +static int               g_hud_forcar;  /* 1 = redesenha no proximo tick */
 +
-+/* 1 = a tela de baixo ainda e da triforce da abertura. O jogo do Oracle gaste
++/* 1 = a tela de baixo ainda e da triforce da abertura. O jogo do Oracle gasta
 + * os primeiros segundos em logotipo, tela de titulo e escolha de arquivo, e
 + * nessa fase a RAM do jogo nao tem vida, sala nem inventario: mostrar o painel
-+ * ali e mostrar numero que nao existe. A triforce sai quando a leitura da RAM
-+ * fica plausivel, e nao sai mais nesta sessao. */
++ * ali e mostrar numero que nao existe. A triforce sai quando a RAM fica
++ * plausivel E o jogador aperta uma tecla com ela plausivel (escolher o
++ * arquivo), e nao sai mais nesta sessao. */
 +static int               g_baixo_triforce = 0;
-+static uint64_t          g_comecou_ms = 0;   /* 1a leitura plausivel da RAM */
++static uint64_t          g_ok_desde_ms = 0;    /* desde quando a RAM esta plausivel */
++static uint64_t          g_tecla_ms = 0;       /* ultima tecla de acao na abertura */
++static int               g_tecla_ok = 0;       /* essa tecla veio com a RAM plausivel */
++static uint64_t          g_abertura_prox_ms = 0; /* proximo retrato do WRAM no log */
++
++/* Diagnostico de artefato de tela: quantos quadros o ppu.c ainda tem de gravar
++ * em sdmc:/gbrt-dump/ e a trava que impede pedir de novo com L+R segurados. */
++extern volatile int      gbrt_dump_pedido;
++static int               g_dump_pediu = 0;
++static int               g_sala_antes = -1;    /* sala da ultima troca vista */
++static int               g_grupo_antes = -1;   /* grupo da ultima troca vista */
++static int               g_dumps_auto = 0;     /* quantas trocas ja renderam despejo */
 +
 +/* --- Painel do log de boot na tela de baixo ------------------------------
 + *
@@ -1885,10 +2217,11 @@ index 9d2157a..e120789 100644
 +    gb_platform_show_hud(g_hud_px);
 +}
 +
-+/* Tela de abertura: a triforce nas duas telas por HUD_SPLASH_MS, antes de o GBC
-+ * dar o primeiro quadro. Qualquer tecla de acao encurta a espera. Devolve 1 se
-+ * o splash rodou, 0 se o modo de diagnostico foi pedido (SELECT apertado no
-+ * boot), e nesse caso quem chama mantem o painel do log na tela de baixo.
++/* Tela de abertura: a triforce so na tela de baixo por HUD_SPLASH_MS, antes de o
++ * GBC dar o primeiro quadro. A tela de cima fica preta e recebe o jogo no fim.
++ * Qualquer tecla de acao encurta a espera. Devolve 1 se o splash rodou, 0 se o
++ * modo de diagnostico foi pedido (SELECT apertado no boot), e nesse caso quem
++ * chama mantem o painel do log na tela de baixo.
 + *
 + * O log do boot continua indo para sdmc:/gbrt-boot.log em qualquer dos dois
 + * caminhos: o painel e so a copia visivel das mesmas linhas. */
@@ -1908,26 +2241,34 @@ index 9d2157a..e120789 100644
 +    }
 +
 +    ini = osGetTime();
-+    while (t < HUD_SPLASH_MS) {
-+        int teclas;
 +
-+        t = (int)(osGetTime() - ini);
-+        if (t < 0) t = 0;
-+
-+        /* Tela de cima: a triforce grande, convertida do RGB565 linear para o
-+         * formato do GSP exatamente como o jogo faz com o quadro do GBC. */
-+        hud_splash_topo(px, TOP_W, TOP_H, t);
++    /* A triforce e so da tela de baixo. A de cima entra preta e entrega o lugar
++     * ao jogo no fim do splash: pinta uma vez, aqui, porque ninguem mais mexe
++     * nessa tela ate o GBC dar o primeiro quadro. */
++    {
++        int i;
++        for (i = 0; i < TOP_W * TOP_H; i++) px[i] = 0;
 +        fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
 +        if (fb) {
 +            hud_to_gsp_bgr8(fb, px, TOP_W, TOP_H);
 +            gfxFlushBuffers();
 +            gfxScreenSwapBuffers(GFX_TOP, true);
 +        }
++    }
 +
-+        /* Tela de baixo: a mesma triforce menor com o credito do port. Aqui a
-+         * conversao e direta, sem passar pelo gb_platform_show_hud, porque a
-+         * thread do blit nao esta desenhando nada durante a abertura. */
-+        hud_splash_baixo(g_hud_px, BOT_W, BOT_H, t);
++    while (t < HUD_SPLASH_MS) {
++        int teclas;
++
++        t = (int)(osGetTime() - ini);
++        if (t < 0) t = 0;
++
++        /* Tela de baixo: a triforce com o credito do port. Aqui a conversao e
++         * direta, sem passar pelo gb_platform_show_hud, porque a thread do
++         * blit nao esta desenhando nada durante a abertura. O tempo fica preso
++         * em HUD_SPLASH_PARADO_MS: a tela de baixo nao apaga no fim do splash,
++         * ela para acesa e o jogo assume a de cima. */
++        hud_splash_baixo(g_hud_px, BOT_W, BOT_H,
++                         t < HUD_SPLASH_PARADO_MS ? t : HUD_SPLASH_PARADO_MS);
 +        fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
 +        if (fb) {
 +            hud_to_gsp_bgr8(fb, g_hud_px, BOT_W, BOT_H);
@@ -1946,12 +2287,13 @@ index 9d2157a..e120789 100644
 +    }
 +
 +    /* A tela de baixo nao vai para o painel agora: fica na triforce, parada, ate
-+     * o jogo comecar (ver g_baixo_triforce). Redesenha uma vez no tempo final do
-+     * brilho porque o laco pode ter saido no meio do clareamento, e sem isso a
-+     * triforce ficaria apagada pelo resto da abertura. Uma troca de buffer so,
-+     * entao nao custa nada depois: ninguem mais mexe nessa tela ate o jogo
-+     * comecar. */
-+    hud_splash_baixo(g_hud_px, BOT_W, BOT_H, HUD_SPLASH_MS);
++     * o jogo comecar (ver g_baixo_triforce). Redesenha uma vez no instante em
++     * que a animacao para, e nao no fim do splash: no fim a triforce ja esta
++     * apagada (alfa 0, medido no PC com hud_splash_probe), e congelar aquele
++     * quadro deixava a tela de baixo preta a abertura inteira. Uma troca de
++     * buffer so, entao nao custa nada depois: ninguem mais mexe nessa tela ate
++     * o jogo comecar. */
++    hud_splash_baixo(g_hud_px, BOT_W, BOT_H, HUD_SPLASH_PARADO_MS);
 +    fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
 +    if (fb) {
 +        hud_to_gsp_bgr8(fb, g_hud_px, BOT_W, BOT_H);
@@ -2012,20 +2354,62 @@ index 9d2157a..e120789 100644
 +    g_hud_last_ms = now;
 +
 +    /* A tela de baixo continua na triforce da abertura ate o jogo comecar de
-+     * verdade. O sinal e a RAM do jogo ficar plausivel por 1 s seguido: no
-+     * logotipo, na tela de titulo e na escolha de arquivo o WRAM nao tem vida
-+     * nem sala, e um quadro de lixo nao pode derrubar a abertura. Quando a vida
-+     * aparece (3 coracoes no comeco), o painel assume e nao devolve mais. */
++     * verdade. Ate 13/12/2026 o sinal era so a RAM ficar plausivel por 1 s, e
++     * isso falhou no aparelho: o seletor de arquivo do jogo carrega o resumo do
++     * save para desenhar a lista, entao vida e sala ja sao plausiveis ali e o
++     * painel aparecia no seletor, nao no jogo. Agora sao dois sinais: RAM
++     * plausivel e uma tecla de acao apertada DEPOIS que ela ficou plausivel
++     * (escolher o arquivo), mais 1 s de folga para a tela do jogo entrar.
++     *
++     * Saida de seguranca: 20 s de RAM plausivel sem nenhuma tecla tambem solta
++     * o painel. Sem isso, um estado que nunca recebesse tecla deixaria a tela
++     * de baixo na triforce para sempre, e HUD que nao volta e pior que HUD
++     * atrasado. */
 +    if (g_baixo_triforce) {
-+        if (oracle_read_hud_state(g_ctx, &g_hud_teste) & ORACLE_HUD_LIDO_OK) {
-+            if (!g_comecou_ms) g_comecou_ms = now;
-+            if (now - g_comecou_ms < 1000) return;
-+        } else {
-+            g_comecou_ms = 0;
++        const int ok = (oracle_read_hud_state(g_ctx, &g_hud_teste)
++                        & ORACLE_HUD_LIDO_OK) != 0;
++
++        /* Uma linha a cada 300 ms enquanto a triforce esta na tela de baixo: e
++         * o retrato que mostra, no log, o que o WRAM tem no logotipo, no titulo
++         * e no seletor de arquivo. Sem esse retrato qualquer portao e chute. */
++        if (!g_abertura_prox_ms || now >= g_abertura_prox_ms) {
++            oracle_diag_t d;
++
++            g_abertura_prox_ms = now + 300;
++            oracle_diag_abertura(g_ctx, &d);
++            boot_log("abertura: vida %02X/%02X, rupees %02X%02X, grupo %02X, "
++                     "sala %02X, dun %02X, itens %02X/%02X, anel %02X, ok %d, "
++                     "tecla_ok %d",
++                     (unsigned)d.vida_cur, (unsigned)d.vida_max,
++                     (unsigned)d.rupees_hi, (unsigned)d.rupees_lo,
++                     (unsigned)d.grupo, (unsigned)d.sala, (unsigned)d.dungeon,
++                     (unsigned)d.item_a, (unsigned)d.item_b, (unsigned)d.anel,
++                     ok, g_tecla_ok);
++        }
++
++        if (!ok) {
++            g_ok_desde_ms = 0;
 +            return;
 +        }
-+        g_baixo_triforce = 0;
-+        boot_log("boot: jogo comecou, a tela de baixo vira o painel");
++        if (!g_ok_desde_ms) g_ok_desde_ms = now;
++
++        /* A tecla so vale se veio com a RAM ja plausivel: a tecla do titulo,
++         * que vem antes, nao conta como escolha de arquivo. */
++        if (!g_tecla_ok && g_tecla_ms && g_tecla_ms >= g_ok_desde_ms) {
++            g_tecla_ok = 1;
++            boot_log("abertura: tecla com a RAM plausivel, painel 1 s depois");
++        }
++
++        if (g_tecla_ok) {
++            if (now - g_tecla_ms >= 1000 && now - g_ok_desde_ms >= 1000) {
++                g_baixo_triforce = 0;
++                boot_log("boot: jogo comecou, a tela de baixo vira o painel");
++            }
++        } else if (now - g_ok_desde_ms >= 20000) {
++            g_baixo_triforce = 0;
++            boot_log("abertura: 20 s de RAM plausivel sem tecla, painel assume");
++        }
++        if (g_baixo_triforce) return;
 +    }
 +
 +    ++g_f_redraws;
@@ -2297,7 +2681,7 @@ index 9d2157a..e120789 100644
      g_ctx = NULL;
  }
  
-@@ -225,6 +1620,52 @@ void gb_platform_register_context(GBContext* ctx)
+@@ -225,6 +1746,52 @@ void gb_platform_register_context(GBContext* ctx)
      cbs.load_battery_ram = xb_load_battery_ram;
      cbs.save_battery_ram = xb_save_battery_ram;
      gb_set_platform_callbacks(ctx, &cbs);
@@ -2350,7 +2734,7 @@ index 9d2157a..e120789 100644
  }
  
  /* --- Input -------------------------------------------------------------- */
-@@ -232,14 +1673,56 @@ void gb_platform_register_context(GBContext* ctx)
+@@ -232,14 +1799,99 @@ void gb_platform_register_context(GBContext* ctx)
  bool gb_platform_poll_events(GBContext* ctx)
  {
      (void)ctx;
@@ -2387,6 +2771,49 @@ index 9d2157a..e120789 100644
 +    if (hidKeysDown() & KEY_Y) audio_toggle_quality();
 +    if (hidKeysDown() & KEY_X) audio_toggle_pan();
 +
++    /* Diagnostico de artefato de tela: a troca de sala so vai para o log, sem
++     * despejar quadros no cartao. A varredura automatica custa 16 quadros de
++     * escrita por troca (pior quadro medido no New 2DS: 401 a 485 ms) e nao
++     * pegou o artefato, entao quem manda o despejo agora e o L+R, na hora em
++     * que o artefato esta na tela (ver o bloco abaixo). A sala e o grupo ficam
++     * no log para casar com o que ele descrever. */
++    if (g_ctx && !g_baixo_triforce) {
++        oracle_diag_t d;
++        oracle_diag_abertura(g_ctx, &d);
++        if (d.sala >= 0 && (d.sala != g_sala_antes || d.grupo != g_grupo_antes)) {
++            if (g_sala_antes >= 0) {
++                g_dumps_auto++;
++                boot_log("sala: %d do grupo %d", d.sala, d.grupo);
++            }
++            g_sala_antes = d.sala;
++            g_grupo_antes = d.grupo;
++        }
++    }
++
++    /* Diagnostico de artefato de tela: L+R segurados juntos gravam 12 quadros em
++     * sdmc:/gbrt-dump/ (ver o comentario do topo do ppu.c). A trava solta a
++     * gravacao quando as duas teclas sobem, entao da para repetir a vontade. */
++    if ((k & (KEY_L | KEY_R)) == (KEY_L | KEY_R)) {
++        if (!g_dump_pediu) {
++            g_dump_pediu = 1;
++            gbrt_dump_pedido = 12;
++            g_painel_restam = 12;
++            boot_log("despejo: gravando 12 quadros");
++        }
++    } else {
++        g_dump_pediu = 0;
++    }
++
++    /* Abertura: a tecla que tira a tela de baixo da triforce e a que escolhe o
++     * arquivo no seletor do jogo, e ela so conta se a RAM ja estiver plausivel
++     * (ver o portao em hud_tick). Registrada aqui porque este e o unico ponto
++     * que chama hidScanInput por quadro: um segundo scan dentro do hud_tick
++     * comeria a borda de descida da tecla antes do jogo ler. */
++    if (g_baixo_triforce &&
++        (hidKeysDown() & (KEY_A | KEY_B | KEY_X | KEY_Y | KEY_START | KEY_SELECT))) {
++        g_tecla_ms = osGetTime();
++    }
++
 +    /* Tela de baixo: toque escolhe aba/slot e equipa; L e R trocam de aba.
 +     * Com a triforce na tela de baixo nao ha menu visivel para mexer, entao a
 +     * entrada do painel fica parada: nada de trocar item as cegas. */
@@ -2409,7 +2836,7 @@ index 9d2157a..e120789 100644
      if (k & (KEY_DUP    | KEY_CPAD_UP))    dpad &= ~0x04;
      if (k & (KEY_DDOWN  | KEY_CPAD_DOWN))  dpad &= ~0x08;
      if (k & (KEY_DLEFT  | KEY_CPAD_LEFT))  dpad &= ~0x02;
-@@ -261,20 +1744,188 @@ uint8_t gb_platform_get_joypad(void)
+@@ -261,20 +1913,204 @@ uint8_t gb_platform_get_joypad(void)
      return g_joypad_buttons & g_joypad_dpad;
  }
  
@@ -2424,15 +2851,30 @@ index 9d2157a..e120789 100644
 +    static unsigned n = 0;
 +
 +    if (t0 == 0) { t0 = osGetTime(); return; }   /* primeiro quadro: so marca */
-+    if (++n < 600) return;
++    /* 300 quadros, e nao 600: a cena da Nayru com os outros personagens dura
++     * menos que o bloco antigo (600 quadros a 37 fps sao 16 s), e o bloco
++     * inteiro caia fora dela. 300 quadros a 60 fps dao 5 s, curto o bastante
++     * para uma cena de abertura caber dentro de um bloco so. */
++    if (++n < 300) return;
 +
 +    const uint64_t dt = osGetTime() - t0;
 +    if (dt > 0) {
 +        /* fps em decimos, com inteiro: n quadros em dt ms => n * 10000 / dt */
 +        const unsigned fps10 = (unsigned)(((uint64_t)n * 10000ull) / dt);
-+        boot_log("perf: %u quadros em %u ms, %u.%u fps, drop %u",
++        boot_log("perf: %u quadros em %u ms, %u.%u fps, drop %u, anel %d amostras (%u ms de som parado)",
 +                 n, (unsigned)dt, fps10 / 10, fps10 % 10,
-+                 g_audio_ok ? (unsigned)ndspGetDroppedFrames() : 0u);
++                 g_audio_ok ? (unsigned)ndspGetDroppedFrames() : 0u,
++                 audio_anel_nivel(), (unsigned)(audio_anel_nivel() * 1000 / SR));
++        /* Em que cena o bloco foi fechado. Sem isso o `perf:` de 37 fps nao
++         * diz nada: o mesmo port faz 59 numa sala e 37 na cena de abertura, e a
++         * diferenca entre os dois blocos tem de aparecer no log, nao na
++         * memoria de quem estava jogando. */
++        if (g_ctx) {
++            oracle_diag_t d;
++            oracle_diag_abertura(g_ctx, &d);
++            boot_log("cena: sala %d do grupo %d, dungeon %d",
++                     d.sala, d.grupo, d.dungeon);
++        }
 +    }
 +    /* Media por fase do quadro, em microssegundos. A soma dos quatro trechos e
 +     * o tempo de um quadro. Depois a mesma divisao dentro de gb_run_frame. */
@@ -2496,12 +2938,13 @@ index 9d2157a..e120789 100644
 +        boot_log("interp: %u instrucoes no bloco, %u entradas diferentes",
 +                 (unsigned)g_p_interp, (unsigned)g_interp_n);
 +        if (g_interp_n > 0) {
-+            char linha[96];
++            char linha[128];
 +            int pos = 0;
-+            for (int i = 0; i < g_interp_n && pos < 80; i++) {
++            for (int i = 0; i < g_interp_n && pos < 110; i++) {
 +                pos += snprintf(linha + pos, sizeof linha - (size_t)pos,
-+                                "%s%04X/%u", i ? " " : "",
-+                                g_interp_pc[i], (unsigned)g_interp_bank[i]);
++                                "%s%04X/%u x%lu", i ? " " : "",
++                                g_interp_pc[i], (unsigned)g_interp_bank[i],
++                                (unsigned long)g_interp_vezes[i]);
 +            }
 +            boot_log("interp entra: %s", linha);
 +            g_interp_n = 0;
@@ -2600,7 +3043,7 @@ index 9d2157a..e120789 100644
  #define SS_WRAM 0x8000
  #define SS_VRAM 0x4000
  #define SS_OAM  0xA0
-@@ -285,8 +1936,10 @@ void gb_platform_save_state(GBContext* ctx)
+@@ -285,8 +2121,10 @@ void gb_platform_save_state(GBContext* ctx)
  {
      if (!ctx) return;
      mkdir("sdmc:/3ds", 0777);
@@ -2613,7 +3056,7 @@ index 9d2157a..e120789 100644
      if (!f) return;
  
      uint32_t magic = STATE_MAGIC, ver = STATE_VERSION;
-@@ -318,7 +1971,9 @@ void gb_platform_save_state(GBContext* ctx)
+@@ -318,7 +2156,9 @@ void gb_platform_save_state(GBContext* ctx)
  void gb_platform_load_state(GBContext* ctx)
  {
      if (!ctx) return;
@@ -2625,13 +3068,116 @@ index 9d2157a..e120789 100644
      uint32_t magic = 0, ver = 0;
      fread(&magic, 4, 1, f);
 diff --git a/runtime/src/ppu.c b/runtime/src/ppu.c
-index e29d1ad..fc30b2b 100644
+index e29d1ad..b82b186 100644
 --- a/runtime/src/ppu.c
 +++ b/runtime/src/ppu.c
-@@ -266,6 +266,108 @@ static void render_bg_scanline(GBPPU* ppu, GBContext* ctx, uint8_t* bg_prio) {
-     }
- }
+@@ -9,6 +9,71 @@
+ #include "hwtrace.h"
+ #include <string.h>
+ #include <stdio.h>
++#include <sys/stat.h>
++
++/* ============================================================================
++ * Despejo de diagnostico do quadro (temporario)
++ *
++ * Existe para achar artefato de tela no aparelho sem adivinhacao: guarda, pixel
++ * a pixel, de onde ele veio (fundo, janela ou sprite) e qual tile ou entrada do
++ * OAM pintou, e grava o quadro inteiro no cartao SD quando a plataforma pede
++ * (L+R juntos no 3DS). O platform_3ds.c escreve em gbrt_dump_pedido; aqui cada
++ * quadro pronto no VBlank gasta um pedido e vira um arquivo qNNN.bin.
++ *
++ * Formato (little endian): 23 x uint32 de cabecalho ("GBDP", versao 3, indice e
++ * os registradores), 160 B de OAM, 64 B de paleta de fundo, 64 B de paleta de
++ * sprites, 16384 B de VRAM (dois bancos), 23040 B de proveniencia (tipo), 23040
++ * B de proveniencia (referencia), 23040 B de indice de cor do quadro e, no fim,
++ * as quatro tabelas por linha do quadro (SCY, SCX, LCDC e linha suja, 144 B
++ * cada). Da 86.460 B por quadro.
++ *
++ * As tabelas por linha existem porque o jogo corta a tela no meio do quadro
++ * (status bar em cima, cena embaixo, cada uma com sua rolagem). Sem elas o
++ * comparador do PC redesenha o quadro inteiro com a rolagem do fim e acusa
++ * diferenca na faixa do status bar onde o port esta certo: foi assim que 41
++ * quadros do aparelho deram 94.586 pixels de diferenca falsa contra o binjgb.
++ * ========================================================================== */
++
++volatile int gbrt_dump_pedido = 0;    /* quantos quadros ainda faltam despejar */
++static int gbrt_dump_indice = 0;      /* numero do arquivo do proximo quadro */
++static int gbrt_dump_gravando = 0;    /* 1 enquanto a proveniencia e guardada */
++
++#if defined(__3DS__)
++#define GBRT_DUMP_DIR "sdmc:/gbrt-dump"
++#else
++#define GBRT_DUMP_DIR "gbrt-dump"
++#endif
++
++static uint8_t gbrt_prov_tipo[GB_FRAMEBUFFER_SIZE];   /* 0 fundo, 1 janela, 2 sprite */
++static uint8_t gbrt_prov_ref[GB_FRAMEBUFFER_SIZE];    /* tile, ou indice do OAM + 1 */
++
++/* Tabelas por linha do ultimo quadro desenhado: o que o PPU leu ao pintar cada
++ * linha. Existem sempre (576 B) porque o despejo do aparelho tambem as leva; o
++ * comparador do PC precisa delas para saber onde o jogo cortou a tela. */
++uint8_t gbrt_row_scy[GB_SCREEN_HEIGHT];
++uint8_t gbrt_row_scx[GB_SCREEN_HEIGHT];
++uint8_t gbrt_row_lcdc[GB_SCREEN_HEIGHT];
++uint8_t gbrt_row_sujo[GB_SCREEN_HEIGHT];
++
++/* O jogo pode mexer em VRAM, OAM ou paleta no meio do quadro; o despejo so
++ * guarda o estado do fim dele. Marcar a linha em que a escrita aconteceu deixa
++ * o comparador saber quais linhas foram desenhadas com o estado final e quais
++ * foram desenhadas antes, para nao acusar diferenca onde nao ha.
++ *
++ * No aparelho a marcacao so vale enquanto ha despejo pedido: e uma escrita a
++ * menos por chamada quando ninguem esta depurando. */
++void gbrt_marca_sujo(GBContext* ctx) {
++    const GBPPU* ppu = (const GBPPU*)ctx->ppu;
++
++#if !defined(GBRT_ROWLOG)
++    if (gbrt_dump_pedido <= 0) return;
++#endif
++    if (ppu->lcdc & LCDC_LCD_ENABLE) {
++        if (ppu->ly < GB_SCREEN_HEIGHT) {
++            gbrt_row_sujo[ppu->ly] = 1;
++        }
++    }
++}
  
+ /* ============================================================================
+  * Default Color Palette (DMG green shades)
+@@ -161,6 +226,16 @@ static uint8_t vram_read_bank(GBContext* ctx, uint16_t addr, uint8_t bank) {
+ /**
+  * @brief Apply palette to a 2-bit color value
+  */
++#ifdef GBRT_PPU_DIFF
++/* Gravacao do que cada caminho usou por pixel, para o comparador dizer por que
++ * discordou (tile do mapa, atributo e deslocamento no mapa). */
++static int gbrt_dbg_on = 1;
++static uint8_t gbrt_dbg_tile_novo[GB_SCREEN_WIDTH], gbrt_dbg_atr_novo[GB_SCREEN_WIDTH];
++static uint16_t gbrt_dbg_map_novo[GB_SCREEN_WIDTH];
++static uint32_t gbrt_dbg_rgb_novo[GB_SCREEN_WIDTH];
++static uint8_t gbrt_dbg_tile_ref[GB_SCREEN_WIDTH], gbrt_dbg_atr_ref[GB_SCREEN_WIDTH];
++static uint16_t gbrt_dbg_map_ref[GB_SCREEN_WIDTH];
++#endif
+ static uint8_t apply_palette(uint8_t color, uint8_t palette) {
+     return (palette >> (color * 2)) & 0x03;
+ }
+@@ -259,6 +334,135 @@ static void render_bg_scanline(GBPPU* ppu, GBContext* ctx, uint8_t* bg_prio) {
+             ppu->framebuffer[fb_base + x] = apply_palette(color, ppu->bgp);
+         }
+         if (bg_prio) bg_prio[x] = bg_priority ? (color | 0x80) : color;
++#ifdef GBRT_PPU_DIFF
++        if (gbrt_dbg_on) {
++            gbrt_dbg_tile_ref[x] = tile_idx;
++            gbrt_dbg_atr_ref[x] = attrs;
++            gbrt_dbg_map_ref[x] = map_offset;
++        }
++#endif
++    }
++
++    if (ppu->window_triggered && window_enable) {
++        ppu->window_line++;
++    }
++}
++
 +/**
 + * @brief Render background/window for one scanline, CGB mode, por tile
 + *
@@ -2726,22 +3272,230 @@ index e29d1ad..fc30b2b 100644
 +            if (bg_prio) bg_prio[x + k] = bg_priority ? (uint8_t)(color | 0x80) : color;
 +        }
 +
++        /* Diagnostico: anota que este trecho veio do fundo (ou da janela) e de
++         * qual tile do mapa, para o despejo dizer quem pintou cada pixel. */
++        if (gbrt_dump_gravando) {
++            const uint8_t tipo = in_window ? 1 : 0;
++            for (int k = 0; k < run; k++) {
++                gbrt_prov_tipo[fb_base + x + k] = tipo;
++                gbrt_prov_ref[fb_base + x + k] = tile_idx;
++            }
++        }
++#ifdef GBRT_PPU_DIFF
++        if (gbrt_dbg_on) {
++            for (int k = 0; k < run; k++) {
++                gbrt_dbg_tile_novo[x + k] = tile_idx;
++                gbrt_dbg_atr_novo[x + k] = attrs;
++                gbrt_dbg_map_novo[x + k] = map_offset;
++                gbrt_dbg_rgb_novo[x + k] = cores[0];
++            }
++        }
++#endif
++
 +        x += run;
+     }
+ 
+     if (ppu->window_triggered && window_enable) {
+@@ -347,18 +551,229 @@ static void render_sprites_scanline(GBPPU* ppu, GBContext* ctx, const uint8_t* b
+                 uint8_t palette = (sprite->flags & OAM_PALETTE) ? ppu->obp1 : ppu->obp0;
+                 ppu->framebuffer[fb_base + screen_x] = apply_palette(color, palette);
+             }
++
++            /* Diagnostico: este pixel veio de sprite, e a referencia e o indice
++             * da entrada do OAM (mais um, para o zero nao se confundir com
++             * "nao anotado"). */
++            if (gbrt_dump_gravando) {
++                gbrt_prov_tipo[fb_base + screen_x] = 2;
++                gbrt_prov_ref[fb_base + screen_x] = (uint8_t)(sprites[i] + 1);
++            }
+         }
+     }
+ }
+ 
++/**
++ * @brief Grava um quadro pronto no cartao SD, para diagnostico fora do aparelho.
++ *
++ * Ver o comentario do topo do arquivo para o formato. Sem espaco, sem permissao
++ * ou sem pasta, o pedido e cancelado em vez de insistir a cada quadro.
++ */
++static void gbrt_dump_grava(GBPPU* ppu, GBContext* ctx) {
++    static int pasta_pronta = 0;
++    char caminho[96];
++    uint32_t hdr[23];
++    FILE* f;
++
++    if (!pasta_pronta) {
++        mkdir(GBRT_DUMP_DIR, 0777);   /* ja existir tambem da erro, e tanto faz */
++        pasta_pronta = 1;
 +    }
 +
-+    if (ppu->window_triggered && window_enable) {
-+        ppu->window_line++;
++    snprintf(caminho, sizeof(caminho), "%s/q%03d.bin", GBRT_DUMP_DIR, gbrt_dump_indice);
++    f = fopen(caminho, "wb");
++    if (!f) {
++        gbrt_dump_pedido = 0;
++        return;
 +    }
++
++    hdr[0]  = 0x50444247u;                /* "GBDP" */
++    hdr[1]  = 3;                          /* versao do formato */
++    hdr[2]  = (uint32_t)gbrt_dump_indice;
++    hdr[3]  = ppu->lcdc;
++    hdr[4]  = ppu->scy;
++    hdr[5]  = ppu->scx;
++    hdr[6]  = ppu->wy;
++    hdr[7]  = ppu->wx;
++    hdr[8]  = ppu->ly;
++    hdr[9]  = ppu->window_line;
++    hdr[10] = ppu->window_triggered ? 1u : 0u;
++    hdr[11] = ppu->cgb_mode ? 1u : 0u;
++    hdr[12] = ppu->bgp;
++    hdr[13] = ppu->obp0;
++    hdr[14] = ppu->obp1;
++    hdr[15] = ppu->hdma_src;
++    hdr[16] = ppu->hdma_dst;
++    hdr[17] = ppu->hdma_len;
++    hdr[18] = ppu->hdma_active ? 1u : 0u;
++    hdr[19] = ctx->pc;
++    hdr[20] = ctx->cycles;
++    hdr[21] = ctx->vram_bank;
++    hdr[22] = ctx->wram_bank;
++
++    fwrite(hdr, sizeof(uint32_t), 23, f);
++    fwrite(ctx->oam, 1, OAM_SIZE, f);
++    fwrite(ppu->bg_palette_ram, 1, 64, f);
++    fwrite(ppu->obj_palette_ram, 1, 64, f);
++    fwrite(ctx->vram, 1, VRAM_SIZE * 2, f);
++    fwrite(gbrt_prov_tipo, 1, GB_FRAMEBUFFER_SIZE, f);
++    fwrite(gbrt_prov_ref, 1, GB_FRAMEBUFFER_SIZE, f);
++    /* So o indice de cor; o RGB sai daqui na hora de ler, com as paletas e a
++     * proveniencia que ja vao no arquivo (3 bytes por pixel pesariam demais). */
++    fwrite(ppu->framebuffer, 1, GB_FRAMEBUFFER_SIZE, f);
++    /* No fim, a tabela por linha deste quadro: sem ela o comparador redesenha
++     * tudo com a rolagem do fim e acusa a faixa do status bar como diferenca. */
++    fwrite(gbrt_row_scy, 1, GB_SCREEN_HEIGHT, f);
++    fwrite(gbrt_row_scx, 1, GB_SCREEN_HEIGHT, f);
++    fwrite(gbrt_row_lcdc, 1, GB_SCREEN_HEIGHT, f);
++    fwrite(gbrt_row_sujo, 1, GB_SCREEN_HEIGHT, f);
++    fclose(f);
++
++    gbrt_dump_indice++;
++    if (gbrt_dump_pedido > 0) gbrt_dump_pedido--;
 +}
 +
- /**
-  * @brief Render sprites for current scanline (DMG + CGB)
-  */
-@@ -355,10 +457,27 @@ void ppu_render_scanline(GBPPU* ppu, GBContext* ctx) {
++/**
++ * @brief Gasta um pedido de despejo, se houver, num quadro recem-renderizado.
++ *
++ * O pedido pode chegar no meio do quadro; por isso a contagem comeca no primeiro
++ * VBlank depois do pedido e a proveniencia do quadro seguinte ja vem completa.
++ */
++static void gbrt_dump_atende(GBPPU* ppu, GBContext* ctx) {
++    static int ja_contando = 0;
++
++    if (gbrt_dump_pedido <= 0) {
++        ja_contando = 0;
++        return;
++    }
++    if (!ja_contando) {
++        ja_contando = 1;
++        gbrt_dump_indice = 0;
++    }
++    gbrt_dump_grava(ppu, ctx);
++}
++
++#ifdef GBRT_PPU_DIFF
++/* Comparacao diferencial (so build de PC): o mesmo scanline desenhado pelo
++ * caminho do upstream, pixel a pixel, e pelo caminho por tile do port. Se os
++ * dois discordarem em qualquer pixel, o caminho por tile e o culpado de um
++ * bloco errado na tela, e a divergencia sai com linha e coluna. */
++static unsigned long gbrt_diff_linhas = 0;
++static unsigned long gbrt_diff_erros = 0;
++
++static void gbrt_diff_confere(GBPPU* ppu, GBContext* ctx, const uint8_t* prio_novo,
++                              uint8_t wl_antes, bool wt_antes) {
++    static uint8_t fb_novo[GB_SCREEN_WIDTH];
++    static uint32_t rgb_novo[GB_SCREEN_WIDTH];
++    static uint8_t prio_novo_copia[GB_SCREEN_WIDTH];
++    static uint8_t prio_ref[GB_SCREEN_WIDTH];
++    const int fb_base = (int)ppu->ly * GB_SCREEN_WIDTH;
++    const uint8_t wl_novo = ppu->window_line;
++    const bool wt_novo = ppu->window_triggered;
++    int x, erros = 0;
++
++    memcpy(fb_novo, &ppu->framebuffer[fb_base], GB_SCREEN_WIDTH);
++    memcpy(rgb_novo, &ppu->rgb_framebuffer[fb_base], GB_SCREEN_WIDTH * sizeof(uint32_t));
++    memcpy(prio_novo_copia, prio_novo, GB_SCREEN_WIDTH);
++
++    /* Retrocede o estado da janela ao de antes do desenho novo e redesenha a
++     * mesma linha pelo caminho antigo. */
++    ppu->window_line = wl_antes;
++    ppu->window_triggered = wt_antes;
++    memset(prio_ref, 0, sizeof prio_ref);
++    render_bg_scanline(ppu, ctx, prio_ref);
++
++    for (x = 0; x < GB_SCREEN_WIDTH; x++) {
++        const bool dif = (fb_novo[x] != ppu->framebuffer[fb_base + x]) ||
++                         (rgb_novo[x] != ppu->rgb_framebuffer[fb_base + x]) ||
++                         (prio_novo_copia[x] != prio_ref[x]);
++        if (dif) {
++            if (erros < 3) {
++                fprintf(stderr,
++                        "[PPU-DIFF] ly=%u x=%d cor %u/%u rgb %08X/%08X prio %02X/%02X | novo tile=%02X atr=%02X mapa=%04X ref tile=%02X atr=%02X mapa=%04X | cn=%08X scx=%u scy=%u wx=%u wy=%u wl_antes=%u pal0=%02X%02X\n",
++                        (unsigned)ppu->ly, x,
++                        (unsigned)fb_novo[x], (unsigned)ppu->framebuffer[fb_base + x],
++                        (unsigned)rgb_novo[x], (unsigned)ppu->rgb_framebuffer[fb_base + x],
++                        (unsigned)prio_novo_copia[x], (unsigned)prio_ref[x],
++                        (unsigned)gbrt_dbg_tile_novo[x], (unsigned)gbrt_dbg_atr_novo[x],
++                        (unsigned)gbrt_dbg_map_novo[x],
++                        (unsigned)gbrt_dbg_tile_ref[x], (unsigned)gbrt_dbg_atr_ref[x],
++                        (unsigned)gbrt_dbg_map_ref[x],
++                        (unsigned)gbrt_dbg_rgb_novo[x],
++                        (unsigned)ppu->scx, (unsigned)ppu->scy,
++                        (unsigned)ppu->wx, (unsigned)ppu->wy, (unsigned)wl_antes,
++                        (unsigned)ppu->bg_palette_ram[1], (unsigned)ppu->bg_palette_ram[0]);
++            }
++            erros++;
++        }
++    }
++
++    /* Volta ao resultado do caminho novo (quem continua desenhando e ele). */
++    memcpy(&ppu->framebuffer[fb_base], fb_novo, GB_SCREEN_WIDTH);
++    memcpy(&ppu->rgb_framebuffer[fb_base], rgb_novo, GB_SCREEN_WIDTH * sizeof(uint32_t));
++    ppu->window_line = wl_novo;
++    ppu->window_triggered = wt_novo;
++
++    gbrt_diff_linhas++;
++    if (erros) {
++        gbrt_diff_erros += (unsigned long)erros;
++        fprintf(stderr, "[PPU-DIFF] linha divergente ly=%u pixels=%d (total %lu em %lu linhas)\n",
++                (unsigned)ppu->ly, erros, gbrt_diff_erros, gbrt_diff_linhas);
++    }
++    if ((gbrt_diff_linhas % 20000UL) == 0UL) {
++        fprintf(stderr, "[PPU-DIFF] %lu linhas, %lu pixels divergentes\n",
++                gbrt_diff_linhas, gbrt_diff_erros);
++    }
++}
++#endif
++
+ void ppu_render_scanline(GBPPU* ppu, GBContext* ctx) {
      uint8_t bg_prio[GB_SCREEN_WIDTH];
      memset(bg_prio, 0, sizeof(bg_prio));
  
 -    render_bg_scanline(ppu, ctx, bg_prio);
++    /* Diagnostico: uma leitura por linha decide se a proveniencia e anotada. */
++    gbrt_dump_gravando = (gbrt_dump_pedido > 0) ? 1 : 0;
++
++    /* Tabela por linha: tres escritas por linha que deixam o comparador do PC
++     * redesenhar exatamente este quadro, inclusive nas telas que cortam a
++     * rolagem no meio. A marca de linha suja zera no comeco do quadro. */
++    if (ppu->ly < GB_SCREEN_HEIGHT) {
++        gbrt_row_scy[ppu->ly] = (uint8_t)ppu->scy;
++        gbrt_row_scx[ppu->ly] = (uint8_t)ppu->scx;
++        gbrt_row_lcdc[ppu->ly] = (uint8_t)ppu->lcdc;
++        if (ppu->ly == 0) {
++            memset(gbrt_row_sujo, 0, sizeof(gbrt_row_sujo));
++        }
++    }
++
 +    /* Tres leituras de relogio por linha, uma antes do fundo, uma entre o fundo e
 +     * os sprites e uma no fim. Cada leitura custa cerca de 1,5 us neste aparelho,
 +     * entao 144 linhas custam umas 0,65 ms de quadro: e o preco de saber onde o
@@ -2750,7 +3504,14 @@ index e29d1ad..fc30b2b 100644
 +    const uint32_t t_bg = gbrt_profile_now();
 +#endif
 +    if (ppu->cgb_mode) {
++#ifdef GBRT_PPU_DIFF
++        const uint8_t wl_antes = ppu->window_line;
++        const bool wt_antes = ppu->window_triggered;
++#endif
 +        render_bg_scanline_cgb(ppu, ctx, bg_prio);
++#ifdef GBRT_PPU_DIFF
++        gbrt_diff_confere(ppu, ctx, bg_prio, wl_antes, wt_antes);
++#endif
 +    } else {
 +        render_bg_scanline(ppu, ctx, bg_prio);
 +    }
@@ -2767,7 +3528,15 @@ index e29d1ad..fc30b2b 100644
  /**
   * @brief Convert framebuffer to RGB (DMG only; CGB writes RGB directly)
   */
-@@ -490,7 +609,13 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
+@@ -454,6 +869,7 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
+ 
+                 /* CGB HDMA: transfer 16 bytes per HBlank */
+                 if (ppu->hdma_active) {
++                    gbrt_marca_sujo(ctx);
+                     uint16_t src = ppu->hdma_src;
+                     uint16_t dst = 0x8000 | ppu->hdma_dst;
+                     for (int i = 0; i < 16; i++) {
+@@ -490,9 +906,18 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
                      
                      /* Convert framebuffer to RGB - only if not already ready */
                      if (!ppu->frame_ready) {
@@ -2780,8 +3549,13 @@ index e29d1ad..fc30b2b 100644
 +#endif
                          ppu->frame_ready = true;
                          ctx->frame_done = 1;
++
++                        /* Diagnostico: quadro inteiro no cartao SD, se pedido. */
++                        gbrt_dump_atende(ppu, ctx);
                      }
-@@ -529,10 +654,27 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
+                     
+                     /* Hardware trace: VBlank state dump */
+@@ -529,10 +954,27 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
      }
  }
  
@@ -2810,3 +3584,68 @@ index e29d1ad..fc30b2b 100644
  uint8_t ppu_read_register(GBPPU* ppu, uint16_t addr) {
      switch (addr) {
          case 0xFF40: return ppu->lcdc;
+@@ -573,6 +1015,7 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
+                      (value & 0x80) ? "ON" : "OFF",
+                      (value & 0x01) ? "ON" : "OFF", 
+                      (value & 0x02) ? "ON" : "OFF");
++            gbrt_marca_sujo(ctx);
+             /* Check if LCD is being turned off */
+             if ((ppu->lcdc & LCDC_LCD_ENABLE) && !(value & LCDC_LCD_ENABLE)) {
+                 /* LCD turned off - reset to line 0 */
+@@ -604,13 +1047,41 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
+             break;
+         case 0xFF46:
+             /* OAM DMA transfer */
++#ifdef GBRT_OAMDBG
++            {
++                static unsigned long dbg_n = 0;
++                static unsigned long dbg_por_valor[256];
++                static unsigned long dbg_quadro[256];
++                unsigned long quadro = (unsigned long)(ctx->cycles / 70224UL);
++                unsigned long k;
++                dbg_por_valor[value & 0xFF]++;
++                if (dbg_por_valor[value & 0xFF] <= 6) {
++                    fprintf(stderr, "[OAMDMA] n=%lu value=%02X pc=%04X a=%02X sp=%04X wbank=%d rbank=%d q=%lu\n",
++                            dbg_n, value, ctx->pc, ctx->a, ctx->sp, ctx->wram_bank, ctx->rom_bank, quadro);
++                }
++                if ((value & 0xFF) != 0xCB && dbg_quadro[value & 0xFF] != quadro) {
++                    dbg_quadro[value & 0xFF] = quadro;
++                    fprintf(stderr, "[OAMDMA-PAGINA] value=%02X q=%lu pc=%04X a=%02X sp=%04X\n",
++                            value, quadro, ctx->pc, ctx->a, ctx->sp);
++                }
++                dbg_n++;
++                (void)k;
++            }
++#endif
+             DBG_REGS("DMA transfer from 0x%04X", (uint16_t)(value << 8));
+             ppu->dma = value;
++            gbrt_marca_sujo(ctx);
+             {
+                 uint16_t src = value << 8;
+                 for (int i = 0; i < OAM_SIZE; i++) {
+                     ctx->oam[i] = gb_read8(ctx, src + i);
+                 }
++#ifdef GBRT_OAMDBG
++                if (ctx->oam[0] == 0x87 && ctx->oam[1] == 0xE1 && ctx->oam[2] == 0x85 && ctx->oam[3] == 0x6F) {
++                    fprintf(stderr, "[BLOB] value=%02X q=%lu pc=%04X a=%02X sp=%04X wbank=%d\n",
++                            value, (unsigned long)(ctx->cycles / 70224UL), ctx->pc, ctx->a, ctx->sp, ctx->wram_bank);
++                }
++#endif
+             }
+             break;
+         case 0xFF47: 
+@@ -620,8 +1091,12 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
+             break;
+         case 0xFF48: ppu->obp0 = value; break;
+         case 0xFF49: ppu->obp1 = value; break;
+-        case 0xFF4A: ppu->wy = value; break;
+-        case 0xFF4B: ppu->wx = value; break;
++        case 0xFF4A:
++            gbrt_marca_sujo(ctx);
++            ppu->wy = value; break;
++        case 0xFF4B:
++            gbrt_marca_sujo(ctx);
++            ppu->wx = value; break;
+         /* CGB palette registers */
+         case 0xFF68: ppu->bcps = value; break;
+         case 0xFF69: {

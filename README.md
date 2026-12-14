@@ -35,12 +35,21 @@ locally:
 
 1. `git submodule update --init --recursive`
 2. Apply the runtime patch to the `gbrecomp` submodule. It is the diff of the
-   port against the pinned submodule commit (`9b6cb75`), 9 files, and it applies
+   port against the pinned submodule commit (`9b6cb75`), 11 files, and it applies
    clean:
 
    ```bash
-   cd gbrecomp && git apply ../patches/gbrecomp-port-13-12-2026.diff && cd ..
+   cd gbrecomp && git apply ../patches/gbrecomp-port-14-12-2026.diff && cd ..
    ```
+
+   It carries both the runtime changes and one recompiler fix: the OAM DMA
+   routine at ROM `0xC091` in both games starts with `LD A,$CB`, and the
+   recompiler used to map only the eight bytes after it to HRAM `0xFF80`. The
+   generated `func_ff80` then wrote whatever `A` held to `0xFF46`; during the
+   room-change transition that value is 0, so the OAM was filled from the first
+   160 bytes of the ROM and two stray 8x16 sprites showed up on the screen.
+   Step 3 below builds the fixed recompiler, so a rebuild from a fresh clone
+   already includes it.
 
 3. Recompile your ROMs with the recompiler (`gbrecomp`) into `ages/` and `seasons/`.
 4. `git clone https://github.com/Stewmath/oracles-disasm.git`

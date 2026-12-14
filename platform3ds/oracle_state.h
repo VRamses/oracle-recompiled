@@ -54,4 +54,23 @@ int oracle_write_item_a(GBContext* ctx, int id);
 int oracle_write_item_b(GBContext* ctx, int id);
 int oracle_write_item_slot(GBContext* ctx, int slot, int id);
 
+/* Retrato cru do WRAM que o HUD usa, sem nenhum portao de sanidade: os bytes
+ * exatamente como estao. Existe para o log da abertura dizer o que o jogo tem
+ * no logotipo, no titulo e no seletor de arquivo, que e o que decide o portao
+ * de quando a tela de baixo pode sair da triforce. */
+typedef struct {
+    int vida_cur;    /* quartos de coracao, $C6AA no Ages e $C6A2 no Seasons */
+    int vida_max;
+    int rupees_lo;
+    int rupees_hi;
+    int grupo;       /* wActiveGroup */
+    int sala;        /* wActiveRoom */
+    int dungeon;     /* wDungeonIndex, 0xFF = overworld */
+    int item_a;
+    int item_b;
+    int anel;        /* wActiveRing */
+} oracle_diag_t;
+
+void oracle_diag_abertura(GBContext* ctx, oracle_diag_t* d);
+
 #endif /* ORACLE_STATE_H */

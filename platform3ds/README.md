@@ -49,16 +49,18 @@ bash platform3ds/build.sh ages
 
 The port is not only these files: it also needs the runtime changes that live in
 the `gbrecomp` submodule (audio hooks, PPU hooks, the far-call trampoline, the
-recompiler's `--names` wiring). They travel as one patch, `patches/gbrecomp-port-13-12-2026.diff`,
+recompiler's `--names` wiring) plus one recompiler fix, the OAM DMA overlay that
+dropped the `LD A,$CB` at ROM `0xC091` and produced the stray sprites during the
+room transition. They travel as one patch, `patches/gbrecomp-port-14-12-2026.diff`,
 generated against the submodule commit the repo pins (`9b6cb75`). Without it the
 submodule compiles, but `platform_3ds.c` will not link:
 
 ```bash
 git submodule update --init --recursive
-cd gbrecomp && git apply ../patches/gbrecomp-port-13-12-2026.diff && cd ..
+cd gbrecomp && git apply ../patches/gbrecomp-port-14-12-2026.diff && cd ..
 ```
 
-`git apply` with no output is success; `-v` lists the 9 files it touched. The
+`git apply` with no output is success; `-v` lists the 11 files it touched. The
 patch is regenerated with:
 
 ```bash

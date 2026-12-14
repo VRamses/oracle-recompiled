@@ -209,6 +209,15 @@ static void xb_on_audio_sample(GBContext* ctx, int16_t left, int16_t right)
     g_aw = nw;
 }
 
+/* Quantas amostras estao no anel esperando o DSP. Cada 32,8 amostras sao 1 ms
+ * de som que ja foi gerado e ainda nao foi tocado, entao este numero e a
+ * latencia de audio que o port tem naquele instante: anel grande quer dizer som
+ * atrasado em relacao ao que aparece na tela. */
+static int audio_anel_nivel(void)
+{
+    return (g_aw - g_ar) & (ARING - 1);
+}
+
 /* --- Tom sintetico: teste de som sem ROM -------------------------------
  * Com g_tom_modo != 0 o backend ignora a APU do jogo e enche o mesmo anel com
  * uma senoide gerada aqui. Serve para provar no aparelho, sem ROM nenhuma, que
@@ -512,6 +521,14 @@ static void lento_zera(void)
                  g_lento_w_total, g_lento_w_cpu, g_lento_w_audio, g_lento_w_desenho,
                  g_lento_w_swap, g_lento_w_espera, g_lento_w_resto, g_lento_w_hud,
                  g_lento_w_interp);
+        /* A sala do pior quadro: e o que liga o numero a cena que ele estava
+         * vendo, sem depender de ele lembrar depois. */
+        if (g_ctx) {
+            oracle_diag_t d;
+            oracle_diag_abertura(g_ctx, &d);
+            boot_log("lento-sala: sala %d do grupo %d, dungeon %d",
+                     d.sala, d.grupo, d.dungeon);
+        }
     }
     g_lento_cpu = g_lento_audio = g_lento_desenho = g_lento_espera = 0;
     g_lento_resto = g_lento_hud = g_lento_interp = g_lento_swap = 0;
@@ -574,6 +591,35 @@ static void blit_escala(uint8_t* fb, const uint32_t* origem)
     }
 }
 
+/* --- Retrato da tela de cima, pedido junto com o despejo do PPU -----------
+ *
+ * O despejo do ppu.c guarda o framebuffer do GBC: 160x144 indices de cor. Uma
+ * mancha que nasce depois dele (ampliacao, formato de pixel, painel) nao
+ * aparece em comparacao de pixel nenhuma. Aqui, no mesmo pedido de L+R, os 12
+ * quadros seguintes gravam tambem o buffer inteiro da tela de cima, na forma
+ * exata em que ele vai para o painel: 400 x 240 com 3 bytes por pixel, 288.000
+ * bytes por quadro. Serve para dizer, sem duvida, se a mancha esta no que o
+ * port mandou desenhar ou depois disso.
+ *
+ * So o caminho sincrono grava (o build que sai usa GBRT_BLIT_THREAD 0). */
+static int g_painel_restam = 0;
+
+static void painel_grava(const uint8_t* fb)
+{
+    char caminho[64];
+    FILE* f;
+    int idx = 12 - g_painel_restam;
+
+    snprintf(caminho, sizeof(caminho), "sdmc:/gbrt-dump/topo%03d.bin", idx);
+    f = fopen(caminho, "wb");
+    if (!f) {
+        g_painel_restam = 0;
+        return;
+    }
+    (void)fwrite(fb, 1, (size_t)TOP_W * TOP_H * 3, f);
+    fclose(f);
+}
+
 #if GBRT_BLIT_THREAD
 static Thread      g_blit_thread;
 static LightEvent  g_blit_tem_servico;   /* laco -> thread */
@@ -626,6 +672,7 @@ static uint64_t          g_hud_ticks;               /* desenho na thread, p/ log
 static void blit_worker(void* arg)
 {
     (void)arg;
+
     while (!g_blit_sair) {
         LightEvent_Wait(&g_blit_tem_servico);
         LightEvent_Clear(&g_blit_tem_servico);
@@ -680,6 +727,7 @@ static uint64_t g_p_bg, g_p_spr;   /* dentro do PPU: fundo e sprites */
 #define LOG_INTERP_MAX 8
 static uint16_t g_interp_pc[LOG_INTERP_MAX];
 static uint8_t  g_interp_bank[LOG_INTERP_MAX];
+static uint32_t g_interp_vezes[LOG_INTERP_MAX];   /* quantas entradas em cada um */
 static int      g_interp_n;
 
 uint32_t gbrt_profile_now(void) { return (uint32_t)svcGetSystemTick(); }
@@ -687,11 +735,18 @@ uint32_t gbrt_profile_now(void) { return (uint32_t)svcGetSystemTick(); }
 void gbrt_profile_interp(uint16_t addr, uint8_t bank)
 {
     for (int i = 0; i < g_interp_n; i++) {
-        if (g_interp_pc[i] == addr && g_interp_bank[i] == bank) return;
+        if (g_interp_pc[i] == addr && g_interp_bank[i] == bank) {
+            /* Contar, e nao so listar: um endereco que aparece 4000 vezes no
+             * bloco e o buraco que engasga o quadro; um que aparece duas vezes
+             * e frio e nao justifica mexer em nada. */
+            g_interp_vezes[i]++;
+            return;
+        }
     }
     if (g_interp_n < LOG_INTERP_MAX) {
         g_interp_pc[g_interp_n] = addr;
         g_interp_bank[g_interp_n] = bank;
+        g_interp_vezes[g_interp_n] = 1;
         g_interp_n++;
     }
 }
@@ -791,6 +846,13 @@ void gb_platform_render_frame(const uint32_t* framebuffer)
      * fase sempre igual. */
     blit_escala(fb, framebuffer);
 
+    /* O retrato da tela de cima sai do mesmo pedido de L+R e no mesmo quadro do
+     * despejo do PPU: q000.bin e topo000.bin sao o mesmo quadro. */
+    if (g_painel_restam > 0) {
+        painel_grava(fb);
+        g_painel_restam--;
+    }
+
     uint64_t t_fase = agora_tique();
     gfxFlushBuffers();
     gfxScreenSwapBuffers(GFX_TOP, true);
@@ -842,13 +904,25 @@ static hud_state_t       g_hud_st;      /* o que a tela desenha e a aba MAPA le 
 static hud_state_t       g_hud_teste;   /* so para saber se o jogo ja comecou */
 static int               g_hud_forcar;  /* 1 = redesenha no proximo tick */
 
-/* 1 = a tela de baixo ainda e da triforce da abertura. O jogo do Oracle gaste
+/* 1 = a tela de baixo ainda e da triforce da abertura. O jogo do Oracle gasta
  * os primeiros segundos em logotipo, tela de titulo e escolha de arquivo, e
  * nessa fase a RAM do jogo nao tem vida, sala nem inventario: mostrar o painel
- * ali e mostrar numero que nao existe. A triforce sai quando a leitura da RAM
- * fica plausivel, e nao sai mais nesta sessao. */
+ * ali e mostrar numero que nao existe. A triforce sai quando a RAM fica
+ * plausivel E o jogador aperta uma tecla com ela plausivel (escolher o
+ * arquivo), e nao sai mais nesta sessao. */
 static int               g_baixo_triforce = 0;
-static uint64_t          g_comecou_ms = 0;   /* 1a leitura plausivel da RAM */
+static uint64_t          g_ok_desde_ms = 0;    /* desde quando a RAM esta plausivel */
+static uint64_t          g_tecla_ms = 0;       /* ultima tecla de acao na abertura */
+static int               g_tecla_ok = 0;       /* essa tecla veio com a RAM plausivel */
+static uint64_t          g_abertura_prox_ms = 0; /* proximo retrato do WRAM no log */
+
+/* Diagnostico de artefato de tela: quantos quadros o ppu.c ainda tem de gravar
+ * em sdmc:/gbrt-dump/ e a trava que impede pedir de novo com L+R segurados. */
+extern volatile int      gbrt_dump_pedido;
+static int               g_dump_pediu = 0;
+static int               g_sala_antes = -1;    /* sala da ultima troca vista */
+static int               g_grupo_antes = -1;   /* grupo da ultima troca vista */
+static int               g_dumps_auto = 0;     /* quantas trocas ja renderam despejo */
 
 /* --- Painel do log de boot na tela de baixo ------------------------------
  *
@@ -1203,10 +1277,11 @@ static void log_tela_desenha(void)
     gb_platform_show_hud(g_hud_px);
 }
 
-/* Tela de abertura: a triforce nas duas telas por HUD_SPLASH_MS, antes de o GBC
- * dar o primeiro quadro. Qualquer tecla de acao encurta a espera. Devolve 1 se
- * o splash rodou, 0 se o modo de diagnostico foi pedido (SELECT apertado no
- * boot), e nesse caso quem chama mantem o painel do log na tela de baixo.
+/* Tela de abertura: a triforce so na tela de baixo por HUD_SPLASH_MS, antes de o
+ * GBC dar o primeiro quadro. A tela de cima fica preta e recebe o jogo no fim.
+ * Qualquer tecla de acao encurta a espera. Devolve 1 se o splash rodou, 0 se o
+ * modo de diagnostico foi pedido (SELECT apertado no boot), e nesse caso quem
+ * chama mantem o painel do log na tela de baixo.
  *
  * O log do boot continua indo para sdmc:/gbrt-boot.log em qualquer dos dois
  * caminhos: o painel e so a copia visivel das mesmas linhas. */
@@ -1226,26 +1301,34 @@ static int splash_roda(void)
     }
 
     ini = osGetTime();
-    while (t < HUD_SPLASH_MS) {
-        int teclas;
 
-        t = (int)(osGetTime() - ini);
-        if (t < 0) t = 0;
-
-        /* Tela de cima: a triforce grande, convertida do RGB565 linear para o
-         * formato do GSP exatamente como o jogo faz com o quadro do GBC. */
-        hud_splash_topo(px, TOP_W, TOP_H, t);
+    /* A triforce e so da tela de baixo. A de cima entra preta e entrega o lugar
+     * ao jogo no fim do splash: pinta uma vez, aqui, porque ninguem mais mexe
+     * nessa tela ate o GBC dar o primeiro quadro. */
+    {
+        int i;
+        for (i = 0; i < TOP_W * TOP_H; i++) px[i] = 0;
         fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
         if (fb) {
             hud_to_gsp_bgr8(fb, px, TOP_W, TOP_H);
             gfxFlushBuffers();
             gfxScreenSwapBuffers(GFX_TOP, true);
         }
+    }
 
-        /* Tela de baixo: a mesma triforce menor com o credito do port. Aqui a
-         * conversao e direta, sem passar pelo gb_platform_show_hud, porque a
-         * thread do blit nao esta desenhando nada durante a abertura. */
-        hud_splash_baixo(g_hud_px, BOT_W, BOT_H, t);
+    while (t < HUD_SPLASH_MS) {
+        int teclas;
+
+        t = (int)(osGetTime() - ini);
+        if (t < 0) t = 0;
+
+        /* Tela de baixo: a triforce com o credito do port. Aqui a conversao e
+         * direta, sem passar pelo gb_platform_show_hud, porque a thread do
+         * blit nao esta desenhando nada durante a abertura. O tempo fica preso
+         * em HUD_SPLASH_PARADO_MS: a tela de baixo nao apaga no fim do splash,
+         * ela para acesa e o jogo assume a de cima. */
+        hud_splash_baixo(g_hud_px, BOT_W, BOT_H,
+                         t < HUD_SPLASH_PARADO_MS ? t : HUD_SPLASH_PARADO_MS);
         fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
         if (fb) {
             hud_to_gsp_bgr8(fb, g_hud_px, BOT_W, BOT_H);
@@ -1264,12 +1347,13 @@ static int splash_roda(void)
     }
 
     /* A tela de baixo nao vai para o painel agora: fica na triforce, parada, ate
-     * o jogo comecar (ver g_baixo_triforce). Redesenha uma vez no tempo final do
-     * brilho porque o laco pode ter saido no meio do clareamento, e sem isso a
-     * triforce ficaria apagada pelo resto da abertura. Uma troca de buffer so,
-     * entao nao custa nada depois: ninguem mais mexe nessa tela ate o jogo
-     * comecar. */
-    hud_splash_baixo(g_hud_px, BOT_W, BOT_H, HUD_SPLASH_MS);
+     * o jogo comecar (ver g_baixo_triforce). Redesenha uma vez no instante em
+     * que a animacao para, e nao no fim do splash: no fim a triforce ja esta
+     * apagada (alfa 0, medido no PC com hud_splash_probe), e congelar aquele
+     * quadro deixava a tela de baixo preta a abertura inteira. Uma troca de
+     * buffer so, entao nao custa nada depois: ninguem mais mexe nessa tela ate
+     * o jogo comecar. */
+    hud_splash_baixo(g_hud_px, BOT_W, BOT_H, HUD_SPLASH_PARADO_MS);
     fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
     if (fb) {
         hud_to_gsp_bgr8(fb, g_hud_px, BOT_W, BOT_H);
@@ -1330,20 +1414,62 @@ static void hud_tick(void)
     g_hud_last_ms = now;
 
     /* A tela de baixo continua na triforce da abertura ate o jogo comecar de
-     * verdade. O sinal e a RAM do jogo ficar plausivel por 1 s seguido: no
-     * logotipo, na tela de titulo e na escolha de arquivo o WRAM nao tem vida
-     * nem sala, e um quadro de lixo nao pode derrubar a abertura. Quando a vida
-     * aparece (3 coracoes no comeco), o painel assume e nao devolve mais. */
+     * verdade. Ate 13/12/2026 o sinal era so a RAM ficar plausivel por 1 s, e
+     * isso falhou no aparelho: o seletor de arquivo do jogo carrega o resumo do
+     * save para desenhar a lista, entao vida e sala ja sao plausiveis ali e o
+     * painel aparecia no seletor, nao no jogo. Agora sao dois sinais: RAM
+     * plausivel e uma tecla de acao apertada DEPOIS que ela ficou plausivel
+     * (escolher o arquivo), mais 1 s de folga para a tela do jogo entrar.
+     *
+     * Saida de seguranca: 20 s de RAM plausivel sem nenhuma tecla tambem solta
+     * o painel. Sem isso, um estado que nunca recebesse tecla deixaria a tela
+     * de baixo na triforce para sempre, e HUD que nao volta e pior que HUD
+     * atrasado. */
     if (g_baixo_triforce) {
-        if (oracle_read_hud_state(g_ctx, &g_hud_teste) & ORACLE_HUD_LIDO_OK) {
-            if (!g_comecou_ms) g_comecou_ms = now;
-            if (now - g_comecou_ms < 1000) return;
-        } else {
-            g_comecou_ms = 0;
+        const int ok = (oracle_read_hud_state(g_ctx, &g_hud_teste)
+                        & ORACLE_HUD_LIDO_OK) != 0;
+
+        /* Uma linha a cada 300 ms enquanto a triforce esta na tela de baixo: e
+         * o retrato que mostra, no log, o que o WRAM tem no logotipo, no titulo
+         * e no seletor de arquivo. Sem esse retrato qualquer portao e chute. */
+        if (!g_abertura_prox_ms || now >= g_abertura_prox_ms) {
+            oracle_diag_t d;
+
+            g_abertura_prox_ms = now + 300;
+            oracle_diag_abertura(g_ctx, &d);
+            boot_log("abertura: vida %02X/%02X, rupees %02X%02X, grupo %02X, "
+                     "sala %02X, dun %02X, itens %02X/%02X, anel %02X, ok %d, "
+                     "tecla_ok %d",
+                     (unsigned)d.vida_cur, (unsigned)d.vida_max,
+                     (unsigned)d.rupees_hi, (unsigned)d.rupees_lo,
+                     (unsigned)d.grupo, (unsigned)d.sala, (unsigned)d.dungeon,
+                     (unsigned)d.item_a, (unsigned)d.item_b, (unsigned)d.anel,
+                     ok, g_tecla_ok);
+        }
+
+        if (!ok) {
+            g_ok_desde_ms = 0;
             return;
         }
-        g_baixo_triforce = 0;
-        boot_log("boot: jogo comecou, a tela de baixo vira o painel");
+        if (!g_ok_desde_ms) g_ok_desde_ms = now;
+
+        /* A tecla so vale se veio com a RAM ja plausivel: a tecla do titulo,
+         * que vem antes, nao conta como escolha de arquivo. */
+        if (!g_tecla_ok && g_tecla_ms && g_tecla_ms >= g_ok_desde_ms) {
+            g_tecla_ok = 1;
+            boot_log("abertura: tecla com a RAM plausivel, painel 1 s depois");
+        }
+
+        if (g_tecla_ok) {
+            if (now - g_tecla_ms >= 1000 && now - g_ok_desde_ms >= 1000) {
+                g_baixo_triforce = 0;
+                boot_log("boot: jogo comecou, a tela de baixo vira o painel");
+            }
+        } else if (now - g_ok_desde_ms >= 20000) {
+            g_baixo_triforce = 0;
+            boot_log("abertura: 20 s de RAM plausivel sem tecla, painel assume");
+        }
+        if (g_baixo_triforce) return;
     }
 
     ++g_f_redraws;
@@ -1705,6 +1831,49 @@ bool gb_platform_poll_events(GBContext* ctx)
     if (hidKeysDown() & KEY_Y) audio_toggle_quality();
     if (hidKeysDown() & KEY_X) audio_toggle_pan();
 
+    /* Diagnostico de artefato de tela: a troca de sala so vai para o log, sem
+     * despejar quadros no cartao. A varredura automatica custa 16 quadros de
+     * escrita por troca (pior quadro medido no New 2DS: 401 a 485 ms) e nao
+     * pegou o artefato, entao quem manda o despejo agora e o L+R, na hora em
+     * que o artefato esta na tela (ver o bloco abaixo). A sala e o grupo ficam
+     * no log para casar com o que ele descrever. */
+    if (g_ctx && !g_baixo_triforce) {
+        oracle_diag_t d;
+        oracle_diag_abertura(g_ctx, &d);
+        if (d.sala >= 0 && (d.sala != g_sala_antes || d.grupo != g_grupo_antes)) {
+            if (g_sala_antes >= 0) {
+                g_dumps_auto++;
+                boot_log("sala: %d do grupo %d", d.sala, d.grupo);
+            }
+            g_sala_antes = d.sala;
+            g_grupo_antes = d.grupo;
+        }
+    }
+
+    /* Diagnostico de artefato de tela: L+R segurados juntos gravam 12 quadros em
+     * sdmc:/gbrt-dump/ (ver o comentario do topo do ppu.c). A trava solta a
+     * gravacao quando as duas teclas sobem, entao da para repetir a vontade. */
+    if ((k & (KEY_L | KEY_R)) == (KEY_L | KEY_R)) {
+        if (!g_dump_pediu) {
+            g_dump_pediu = 1;
+            gbrt_dump_pedido = 12;
+            g_painel_restam = 12;
+            boot_log("despejo: gravando 12 quadros");
+        }
+    } else {
+        g_dump_pediu = 0;
+    }
+
+    /* Abertura: a tecla que tira a tela de baixo da triforce e a que escolhe o
+     * arquivo no seletor do jogo, e ela so conta se a RAM ja estiver plausivel
+     * (ver o portao em hud_tick). Registrada aqui porque este e o unico ponto
+     * que chama hidScanInput por quadro: um segundo scan dentro do hud_tick
+     * comeria a borda de descida da tecla antes do jogo ler. */
+    if (g_baixo_triforce &&
+        (hidKeysDown() & (KEY_A | KEY_B | KEY_X | KEY_Y | KEY_START | KEY_SELECT))) {
+        g_tecla_ms = osGetTime();
+    }
+
     /* Tela de baixo: toque escolhe aba/slot e equipa; L e R trocam de aba.
      * Com a triforce na tela de baixo nao ha menu visivel para mexer, entao a
      * entrada do painel fica parada: nada de trocar item as cegas. */
@@ -1755,15 +1924,30 @@ static void perf_marco(void)
     static unsigned n = 0;
 
     if (t0 == 0) { t0 = osGetTime(); return; }   /* primeiro quadro: so marca */
-    if (++n < 600) return;
+    /* 300 quadros, e nao 600: a cena da Nayru com os outros personagens dura
+     * menos que o bloco antigo (600 quadros a 37 fps sao 16 s), e o bloco
+     * inteiro caia fora dela. 300 quadros a 60 fps dao 5 s, curto o bastante
+     * para uma cena de abertura caber dentro de um bloco so. */
+    if (++n < 300) return;
 
     const uint64_t dt = osGetTime() - t0;
     if (dt > 0) {
         /* fps em decimos, com inteiro: n quadros em dt ms => n * 10000 / dt */
         const unsigned fps10 = (unsigned)(((uint64_t)n * 10000ull) / dt);
-        boot_log("perf: %u quadros em %u ms, %u.%u fps, drop %u",
+        boot_log("perf: %u quadros em %u ms, %u.%u fps, drop %u, anel %d amostras (%u ms de som parado)",
                  n, (unsigned)dt, fps10 / 10, fps10 % 10,
-                 g_audio_ok ? (unsigned)ndspGetDroppedFrames() : 0u);
+                 g_audio_ok ? (unsigned)ndspGetDroppedFrames() : 0u,
+                 audio_anel_nivel(), (unsigned)(audio_anel_nivel() * 1000 / SR));
+        /* Em que cena o bloco foi fechado. Sem isso o `perf:` de 37 fps nao
+         * diz nada: o mesmo port faz 59 numa sala e 37 na cena de abertura, e a
+         * diferenca entre os dois blocos tem de aparecer no log, nao na
+         * memoria de quem estava jogando. */
+        if (g_ctx) {
+            oracle_diag_t d;
+            oracle_diag_abertura(g_ctx, &d);
+            boot_log("cena: sala %d do grupo %d, dungeon %d",
+                     d.sala, d.grupo, d.dungeon);
+        }
     }
     /* Media por fase do quadro, em microssegundos. A soma dos quatro trechos e
      * o tempo de um quadro. Depois a mesma divisao dentro de gb_run_frame. */
@@ -1827,12 +2011,13 @@ static void perf_marco(void)
         boot_log("interp: %u instrucoes no bloco, %u entradas diferentes",
                  (unsigned)g_p_interp, (unsigned)g_interp_n);
         if (g_interp_n > 0) {
-            char linha[96];
+            char linha[128];
             int pos = 0;
-            for (int i = 0; i < g_interp_n && pos < 80; i++) {
+            for (int i = 0; i < g_interp_n && pos < 110; i++) {
                 pos += snprintf(linha + pos, sizeof linha - (size_t)pos,
-                                "%s%04X/%u", i ? " " : "",
-                                g_interp_pc[i], (unsigned)g_interp_bank[i]);
+                                "%s%04X/%u x%lu", i ? " " : "",
+                                g_interp_pc[i], (unsigned)g_interp_bank[i],
+                                (unsigned long)g_interp_vezes[i]);
             }
             boot_log("interp entra: %s", linha);
             g_interp_n = 0;
