@@ -43,22 +43,38 @@
 uint8_t g_joypad_buttons = 0xFF;  /* active low: Start, Select, B, A */
 uint8_t g_joypad_dpad    = 0xFF;  /* active low: Down, Up, Left, Right */
 
-#define GB_W 160
+#define GB_W GBRT_VIEW_W
 #define GB_H 144
 #define TOP_W 400
 #define TOP_H 240
 
-/* Escala do GBC na tela de cima: 1,5x = 240x216 dentro de 400x240.
- * E o maior tamanho que preserva pixel quadrado em 240 de altura (2x daria
- * 288 e estouraria); sobram 80 px de borda em cada lado e 12 em cima/embaixo. */
+/* Geometria da tela de cima. Sempre pixel quadrado (o GBC tem pixel de 1:1 e a
+ * tela de cima e 400x240).
+ *
+ * Janela nativa (GBRT_VIEW_W=160): 1,5x = 240x216 em (80,12), com borda preta dos
+ * dois lados. E o maior tamanho que preserva pixel quadrado em 240 de altura (2x
+ * daria 288 e estouraria).
+ *
+ * Janela larga (GBRT_VIEW_W=240): 5/3 = 400x240 exatos, tela cheia. 240 colunas
+ * do PPU viram 400 de destino e as 144 linhas viram 240; a razao 5/3 nos dois
+ * eixos e o que mantem o pixel quadrado, e a unica forma de preencher a tela sem
+ * distorcer: 160 colunas a 2,5x dariam 400 de largura mas 360 de altura. */
+#if GB_W == 240
+#define SCALE_NUM 5
+#define SCALE_DEN 3
+#else
 #define SCALE_NUM 3
 #define SCALE_DEN 2
-#define DST_W (GB_W * SCALE_NUM / SCALE_DEN)   /* 240 */
-#define DST_H (GB_H * SCALE_NUM / SCALE_DEN)   /* 216 */
+#endif
+#define DST_W (GB_W * SCALE_NUM / SCALE_DEN)   /* 240 ou 400 */
+#define DST_H (GB_H * SCALE_NUM / SCALE_DEN)   /* 216 ou 240 */
+#if (DST_W > TOP_W) || (DST_H > TOP_H)
+#error "geometria da tela de cima nao cabe em 400x240"
+#endif
 
 static GBContext* g_ctx   = NULL;
-static int        g_off_x = (TOP_W - DST_W) / 2;   /* 80 */
-static int        g_off_y = (TOP_H - DST_H) / 2;   /* 12 */
+static int        g_off_x = (TOP_W - DST_W) / 2;   /* 80 ou 0 */
+static int        g_off_y = (TOP_H - DST_H) / 2;   /* 12 ou 0 */
 static int        g_quit  = 0;
 
 /* Tabelas de amostragem: destino -> pixel de origem. Construidas uma vez. */
@@ -2181,7 +2197,14 @@ void gb_platform_set_title(const char* title) { (void)title; }
 /* --- Save state - <save_dir>/state.bin -------------------------------- */
 
 #define STATE_MAGIC   0x4C413344u   /* "LA3D" */
+/* O estado guarda o GBPPU inteiro, cujo tamanho depende de GBRT_VIEW_W: a janela
+ * larga (240) e a nativa (160) nao podem ler o arquivo uma da outra. A versao 2
+ * marca o estado da janela larga; o 160 continua versao 1 e le os antigos. */
+#if GBRT_VIEW_W == 240
+#define STATE_VERSION 2u
+#else
 #define STATE_VERSION 1u
+#endif
 
 static void state_path(char* out, size_t n)
 {

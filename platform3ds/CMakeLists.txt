@@ -60,6 +60,26 @@ target_include_directories(${PREFIX}.elf PRIVATE
     "${ROOT}/platform3ds"
 )
 
+# Largura da janela do PPU: 160 e a tela nativa do GBC (1,5x em 240x216, com
+# borda preta); 240 e a janela larga, que a tela de cima mostra a 5/3 em 400x240
+# exatos. A flag tem de chegar a TODO arquivo que inclui ppu.h, porque
+# sizeof(GBPPU) e GB_FRAMEBUFFER_SIZE mudam com ela, e a mais nenhum: o oraculo
+# AOT (91 MB) nao inclui ppu.h, entao a definicao vai por fonte e nao no alvo,
+# para nao recompilar o AOT inteiro cada vez que a largura muda.
+# Largura e opcao de build, nao de usuario: o padrao 160 e o que sai no cartao.
+set(GBRT_VIEW_W "160" CACHE STRING "Largura da janela do PPU (160 ou 240)")
+if(NOT GBRT_VIEW_W MATCHES "^(160|240)$")
+    message(FATAL_ERROR "GBRT_VIEW_W: use 160 ou 240 (recebido: ${GBRT_VIEW_W})")
+endif()
+message(STATUS "janela do PPU: ${GBRT_VIEW_W} colunas")
+set_property(SOURCE
+    "${GBRT}/src/gbrt.c"
+    "${GBRT}/src/ppu.c"
+    "${GBRT}/src/interpreter.c"
+    "${GBRT}/src/hwtrace.c"
+    "${GBRT}/src/platform_3ds.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS "GBRT_VIEW_W=${GBRT_VIEW_W}")
+
 # Nivel de otimizacao do codigo do GBC, ajustavel por -DGBRT_OPT=... na linha do
 # cmake. Fica em variavel porque o nucleo do Game Boy e o que come o quadro: medir
 # -O2 contra -O3 e uma comparacao de uma variavel so, sem editar este arquivo.

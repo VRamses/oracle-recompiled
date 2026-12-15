@@ -19,7 +19,9 @@ same treatment here: one monorepo, two binaries, one shared runtime.
 ## New Nintendo 3DS / 2DS port
 
 A native libctru backend runs both games on a New 3DS / New 2DS XL with both
-screens in use: top screen = the game at 1.5x scale (240x216), bottom screen =
+screens in use: top screen = the game at 1.5x scale (240x216), or, with the
+opt-in wide build (`-DGBRT_VIEW_W=240`), filling the whole 400x240 with square
+pixels (240x144 at 5/3); bottom screen =
 a live HUD with inventory / items / rings. At startup both screens show a
 Triforce splash, with nothing else on the screen, and the bottom screen keeps
 the Triforce while the game is still on its own logo, title screen and file
@@ -53,7 +55,7 @@ locally:
    clean:
 
    ```bash
-   cd gbrecomp && git apply ../patches/gbrecomp-port-14-12-2026.diff && cd ..
+   cd gbrecomp && git apply ../patches/gbrecomp-port-15-12-2026.diff && cd ..
    ```
 
    It carries both the runtime changes and one recompiler fix: the OAM DMA

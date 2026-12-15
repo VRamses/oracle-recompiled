@@ -33,7 +33,8 @@ TOOLCHAIN="$ROOT/platform3ds/3ds-toolchain.cmake"
 # minor: 1.1.0 e o port com o seletor de idioma, 1.2.0 a abertura com a triforce, 1.4.0 a triforce que fica ate o jogo comecar e 1.5.0 a triforce acesa na tela de baixo ate o jogador escolher o arquivo.
 # 1.5.7 a correcao do artefato da transicao (emissor do recompilador) e 1.5.8 o
 # ritmo de quadro (um quadro por VBlank, com o LCD ligado ou desligado) com o
-# atraso de som cortado de 176 ms para ~33 ms.
+# atraso de som cortado de 176 ms para ~33 ms. 1.5.9 e a janela larga opcional
+# (GBRT_VIEW_W=240, ver abaixo): sem a flag o port continua 1.5.8.
 # O numero aparece em Ajustes do aparelho e serve para saber qual build esta
 # instalado sem abrir o jogo. A versao que aparece la e o u16 do TMD, no
 # formato 3DS (major<<10 | minor<<4 | micro); o makerom 0.19 grava so
@@ -91,6 +92,20 @@ fi
 mkdir -p "$BUILD"
 cd "$BUILD" || exit 9
 
+# Largura do PPU: 160 e o port normal (240x216 no centro da tela de 1.5x) e 240
+# e a janela larga (400x240 inteiros, 240x144 ampliado por 5/3). Vem de
+# GBRT_VIEW_W no ambiente ou de -DGBRT_VIEW_W=... no EXTRA_CMAKE. O padrao 160
+# vai sempre na linha do cmake: sem isso o cache do build-3ds-ages guarda o 240
+# de uma build anterior e o proximo build sai largo sem avisar.
+VIEW_W="${GBRT_VIEW_W:-160}"
+case "${EXTRA_CMAKE:-}" in
+    *GBRT_VIEW_W=*) VIEW_W="" ;;
+esac
+VIEW_ARG=""
+if [ "$TARGET" != "test" ] && [ -n "$VIEW_W" ]; then
+    VIEW_ARG="-DGBRT_VIEW_W=$VIEW_W"
+fi
+
 cmake -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
       -DGAME="$TARGET" \
@@ -98,6 +113,7 @@ cmake -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DGBRT_LTO="${GBRT_LTO:-OFF}" \
       -DGBRT_PROFILE_BUILD="${GBRT_PROFILE_BUILD:-OFF}" \
       ${EXTRA_CMAKE:-} \
+      ${VIEW_ARG} \
       "$SRC" > cfg.log 2>&1 || { echo "FALHOU configurar"; cat cfg.log; exit 1; }
 
 ninja > build.log 2>&1 || { echo "FALHOU compilar"; grep -E "error|Error" build.log | head -30; exit 1; }

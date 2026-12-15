@@ -282,10 +282,30 @@ index 03aed26..23e9f0d 100644
   * CPU State
   * ========================================================================== */
 diff --git a/runtime/include/ppu.h b/runtime/include/ppu.h
-index 2f22e55..4814c90 100644
+index 2f22e55..f035d38 100644
 --- a/runtime/include/ppu.h
 +++ b/runtime/include/ppu.h
-@@ -172,6 +172,14 @@ void ppu_reset(GBPPU* ppu);
+@@ -17,7 +17,18 @@ extern "C" {
+  * Constants
+  * ========================================================================== */
+ 
+-#define GB_SCREEN_WIDTH    160
++/* Largura da janela do PPU. 160 e a tela nativa do GBC; 240 e a janela larga
++ * que a tela de cima do 3DS mostra a 5/3 (400x240 exatos, pixel quadrado). O
++ * valor tem de ser igual em todo arquivo que inclui este cabecalho, porque
++ * GBPPU e GB_FRAMEBUFFER_SIZE mudam com ele; no 3DS a flag e aplicada por
++ * fonte no CMake, para nao entrar no AOT. */
++#ifndef GBRT_VIEW_W
++#define GBRT_VIEW_W 160
++#endif
++#if (GBRT_VIEW_W != 160) && (GBRT_VIEW_W != 240)
++#error "GBRT_VIEW_W: use 160 ou 240"
++#endif
++#define GB_SCREEN_WIDTH    GBRT_VIEW_W
+ #define GB_SCREEN_HEIGHT   144
+ #define GB_FRAMEBUFFER_SIZE (GB_SCREEN_WIDTH * GB_SCREEN_HEIGHT)
+ 
+@@ -172,6 +183,14 @@ void ppu_reset(GBPPU* ppu);
   */
  void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles);
  
@@ -300,7 +320,7 @@ index 2f22e55..4814c90 100644
  /**
   * @brief Read LCD register
   */
-@@ -202,6 +210,23 @@ const uint32_t* ppu_get_framebuffer(GBPPU* ppu);
+@@ -202,6 +221,23 @@ const uint32_t* ppu_get_framebuffer(GBPPU* ppu);
   */
  void ppu_render_scanline(GBPPU* ppu, GBContext* ctx);
  
@@ -969,7 +989,7 @@ index ed6f435..1f1e105 100644
               // DBG_GENERAL("Interpreter: Executing HRAM at 0x%04X", ctx->pc);
               // if (ctx->pc == 0xFFB6) {
 diff --git a/runtime/src/platform_3ds.c b/runtime/src/platform_3ds.c
-index 9d2157a..6ed33fe 100644
+index 9d2157a..8e0f20e 100644
 --- a/runtime/src/platform_3ds.c
 +++ b/runtime/src/platform_3ds.c
 @@ -1,15 +1,15 @@
@@ -991,7 +1011,7 @@ index 9d2157a..6ed33fe 100644
   * (160x144) is blitted 1:1, centered, leaving a border. Integer/▒fractional
   * upscaling is a later optimization.
   */
-@@ -17,14 +17,27 @@
+@@ -17,70 +17,193 @@
  #include "platform_sdl.h"   /* the contract */
  #include "gbrt.h"           /* GBContext + GBPlatformCallbacks */
  #include "ppu.h"            /* GBPPU for save-state */
@@ -1019,23 +1039,43 @@ index 9d2157a..6ed33fe 100644
  
  /* --- Joypad globals required by the contract --------------------------- */
  uint8_t g_joypad_buttons = 0xFF;  /* active low: Start, Select, B, A */
-@@ -35,52 +48,146 @@ uint8_t g_joypad_dpad    = 0xFF;  /* active low: Down, Up, Left, Right */
+ uint8_t g_joypad_dpad    = 0xFF;  /* active low: Down, Up, Left, Right */
+ 
+-#define GB_W 160
++#define GB_W GBRT_VIEW_W
+ #define GB_H 144
  #define TOP_W 400
  #define TOP_H 240
  
-+/* Escala do GBC na tela de cima: 1,5x = 240x216 dentro de 400x240.
-+ * E o maior tamanho que preserva pixel quadrado em 240 de altura (2x daria
-+ * 288 e estouraria); sobram 80 px de borda em cada lado e 12 em cima/embaixo. */
++/* Geometria da tela de cima. Sempre pixel quadrado (o GBC tem pixel de 1:1 e a
++ * tela de cima e 400x240).
++ *
++ * Janela nativa (GBRT_VIEW_W=160): 1,5x = 240x216 em (80,12), com borda preta dos
++ * dois lados. E o maior tamanho que preserva pixel quadrado em 240 de altura (2x
++ * daria 288 e estouraria).
++ *
++ * Janela larga (GBRT_VIEW_W=240): 5/3 = 400x240 exatos, tela cheia. 240 colunas
++ * do PPU viram 400 de destino e as 144 linhas viram 240; a razao 5/3 nos dois
++ * eixos e o que mantem o pixel quadrado, e a unica forma de preencher a tela sem
++ * distorcer: 160 colunas a 2,5x dariam 400 de largura mas 360 de altura. */
++#if GB_W == 240
++#define SCALE_NUM 5
++#define SCALE_DEN 3
++#else
 +#define SCALE_NUM 3
 +#define SCALE_DEN 2
-+#define DST_W (GB_W * SCALE_NUM / SCALE_DEN)   /* 240 */
-+#define DST_H (GB_H * SCALE_NUM / SCALE_DEN)   /* 216 */
++#endif
++#define DST_W (GB_W * SCALE_NUM / SCALE_DEN)   /* 240 ou 400 */
++#define DST_H (GB_H * SCALE_NUM / SCALE_DEN)   /* 216 ou 240 */
++#if (DST_W > TOP_W) || (DST_H > TOP_H)
++#error "geometria da tela de cima nao cabe em 400x240"
++#endif
 +
  static GBContext* g_ctx   = NULL;
 -static int        g_off_x = (TOP_W - GB_W) / 2;   /* 120 */
 -static int        g_off_y = (TOP_H - GB_H) / 2;   /* 48  */
-+static int        g_off_x = (TOP_W - DST_W) / 2;   /* 80 */
-+static int        g_off_y = (TOP_H - DST_H) / 2;   /* 12 */
++static int        g_off_x = (TOP_W - DST_W) / 2;   /* 80 ou 0 */
++static int        g_off_y = (TOP_H - DST_H) / 2;   /* 12 ou 0 */
  static int        g_quit  = 0;
  
 +/* Tabelas de amostragem: destino -> pixel de origem. Construidas uma vez. */
@@ -1183,7 +1223,7 @@ index 9d2157a..6ed33fe 100644
      for (int i = 0; i < AWBUF_N; ++i) {
          if (g_wbuf[i].status != NDSP_WBUF_DONE && g_wbuf[i].status != NDSP_WBUF_FREE)
              continue;
-@@ -97,6 +204,10 @@ static void audio_update(void)
+@@ -97,6 +220,10 @@ static void audio_update(void)
          DSP_FlushDataCache(g_wbuf_mem[i], AWBUF_FR * 2 * sizeof(int16_t));
          g_wbuf[i].nsamples = AWBUF_FR;
          ndspChnWaveBufAdd(0, &g_wbuf[i]);
@@ -1194,7 +1234,7 @@ index 9d2157a..6ed33fe 100644
      }
  }
  
-@@ -104,115 +215,1572 @@ static void xb_on_audio_sample(GBContext* ctx, int16_t left, int16_t right)
+@@ -104,115 +231,1572 @@ static void xb_on_audio_sample(GBContext* ctx, int16_t left, int16_t right)
  {
      (void)ctx;
      int nw = (g_aw + 1) & (ARING - 1);
@@ -1230,11 +1270,17 @@ index 9d2157a..6ed33fe 100644
 +#define ANEL_ALVO     1024      /* amostras: 31 ms de folga entre producao e saida */
 +#define ANEL_ERRO_MAX 3000      /* erro que ja pede a correcao maxima */
 +#define ANEL_TAXA_MAX 0.005f    /* 0,5% = 8 cents */
-+
+ 
+-#define SAVE_DIR "sdmc:/3ds/linksawakening"
 +static float g_taxa_atual = SR_CANAL;
-+
+ 
+-static void save_path(char* out, size_t n, const char* rom, const char* suffix)
 +static void audio_regula_anel(void)
-+{
+ {
+-    const char* base = rom ? rom : "rom";
+-    for (const char* p = base; *p; ++p)
+-        if (*p == '/' || *p == '\\') base = p + 1;
+-    snprintf(out, n, "%s/%s%s", SAVE_DIR, base, suffix);
 +    int erro = audio_anel_nivel() - ANEL_ALVO;
 +    if (erro >  ANEL_ERRO_MAX) erro =  ANEL_ERRO_MAX;
 +    if (erro < -ANEL_ERRO_MAX) erro = -ANEL_ERRO_MAX;
@@ -1245,8 +1291,8 @@ index 9d2157a..6ed33fe 100644
 +        g_taxa_atual = taxa;
 +        ndspChnSetRate(0, taxa);
 +    }
-+}
-+
+ }
+ 
 +/* Amostras ja entregues ao DSP e ainda nao tocadas: os wave buffers na fila do
 + * canal. Esta libctru nao expoe quanto do buffer que esta tocando ja saiu, entao a
 + * conta pega o buffer inteiro e o numero sai por cima (teto, nao media). Somado ao
@@ -1344,27 +1390,21 @@ index 9d2157a..6ed33fe 100644
 +
 +static char g_save_dir[192] = "sdmc:/3ds/oracle";
 +static sram_t g_sram;                      /* ~66 KB em .bss */
- 
--#define SAVE_DIR "sdmc:/3ds/linksawakening"
++
 +void gb_platform_set_save_dir(const char* path)
 +{
 +    if (!path || !*path) return;
 +    snprintf(g_save_dir, sizeof(g_save_dir), "%s", path);
 +}
- 
--static void save_path(char* out, size_t n, const char* rom, const char* suffix)
++
 +/* Recado curto no rodape do HUD: e a prova visivel no aparelho de que o save
 + * foi lido ou gravado, sem precisar de terminal. */
 +static void sram_recado(const char* texto)
- {
--    const char* base = rom ? rom : "rom";
--    for (const char* p = base; *p; ++p)
--        if (*p == '/' || *p == '\\') base = p + 1;
--    snprintf(out, n, "%s/%s%s", SAVE_DIR, base, suffix);
++{
 +    snprintf(g_status_text, sizeof(g_status_text), "%s", texto);
 +    g_status_until_ms = osGetTime() + 3000;
- }
- 
++}
++
 +/* Os callbacks do runtime existem para o gb_context_destroy() gravar a RAM na
 + * saida. O caminho do arquivo vem do g_sram, que ja foi montado com o nome
 + * fixo do jogo, e nao do titulo do cabecalho (que tem byte invalido). */
@@ -1521,7 +1561,11 @@ index 9d2157a..6ed33fe 100644
 +}
 +
 +static void sd_zera(void)
-+{
+ {
+-    int idx = (x * TOP_H + (TOP_H - 1 - y)) * 3;
+-    fb[idx + 0] = b;
+-    fb[idx + 1] = g;
+-    fb[idx + 2] = r;
 +    g_sd_despejo_n = g_sd_despejo_pior = g_sd_despejo_ultimo = g_sd_despejo_soma = 0;
 +    g_sd_save_n = g_sd_save_pior = g_sd_save_ultimo = g_sd_save_soma = 0;
 +}
@@ -1743,11 +1787,7 @@ index 9d2157a..6ed33fe 100644
 +static uint64_t          g_hud_ticks;               /* desenho na thread, p/ log */
 +
 +static void blit_worker(void* arg)
- {
--    int idx = (x * TOP_H + (TOP_H - 1 - y)) * 3;
--    fb[idx + 0] = b;
--    fb[idx + 1] = g;
--    fb[idx + 2] = r;
++{
 +    (void)arg;
 +
 +    while (!g_blit_sair) {
@@ -1869,6 +1909,9 @@ index 9d2157a..6ed33fe 100644
 +        LightEvent_Clear(&g_blit_pronto);
 +        const uint64_t t_liberou = agora_tique();
 +        g_f_espera_blit += t_liberou - t_espera;
++
++        gfxFlushBuffers();
++        gfxScreenSwapBuffers(GFX_TOP, true);
  
 -    for (int gy = 0; gy < GB_H; ++gy) {
 -        for (int gx = 0; gx < GB_W; ++gx) {
@@ -1877,9 +1920,6 @@ index 9d2157a..6ed33fe 100644
 -            uint8_t g = (p >>  8) & 0xFF;
 -            uint8_t b = (p      ) & 0xFF;
 -            fb_plot(fb, g_off_x + gx, g_off_y + gy, r, g, b);
-+        gfxFlushBuffers();
-+        gfxScreenSwapBuffers(GFX_TOP, true);
-+
 +        uint8_t* fb_thread = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
 +        if (!fb_thread) {
 +            static int avisou_thread = 0;
@@ -2815,7 +2855,7 @@ index 9d2157a..6ed33fe 100644
      g_ctx = NULL;
  }
  
-@@ -225,6 +1793,61 @@ void gb_platform_register_context(GBContext* ctx)
+@@ -225,6 +1809,61 @@ void gb_platform_register_context(GBContext* ctx)
      cbs.load_battery_ram = xb_load_battery_ram;
      cbs.save_battery_ram = xb_save_battery_ram;
      gb_set_platform_callbacks(ctx, &cbs);
@@ -2877,7 +2917,7 @@ index 9d2157a..6ed33fe 100644
  }
  
  /* --- Input -------------------------------------------------------------- */
-@@ -232,14 +1855,108 @@ void gb_platform_register_context(GBContext* ctx)
+@@ -232,14 +1871,108 @@ void gb_platform_register_context(GBContext* ctx)
  bool gb_platform_poll_events(GBContext* ctx)
  {
      (void)ctx;
@@ -2988,7 +3028,7 @@ index 9d2157a..6ed33fe 100644
      if (k & (KEY_DUP    | KEY_CPAD_UP))    dpad &= ~0x04;
      if (k & (KEY_DDOWN  | KEY_CPAD_DOWN))  dpad &= ~0x08;
      if (k & (KEY_DLEFT  | KEY_CPAD_LEFT))  dpad &= ~0x02;
-@@ -261,20 +1978,216 @@ uint8_t gb_platform_get_joypad(void)
+@@ -261,19 +1994,222 @@ uint8_t gb_platform_get_joypad(void)
      return g_joypad_buttons & g_joypad_dpad;
  }
  
@@ -3197,17 +3237,23 @@ index 9d2157a..6ed33fe 100644
  
 -#define STATE_PATH    SAVE_DIR "/state.bin"
  #define STATE_MAGIC   0x4C413344u   /* "LA3D" */
++/* O estado guarda o GBPPU inteiro, cujo tamanho depende de GBRT_VIEW_W: a janela
++ * larga (240) e a nativa (160) nao podem ler o arquivo uma da outra. A versao 2
++ * marca o estado da janela larga; o 160 continua versao 1 e le os antigos. */
++#if GBRT_VIEW_W == 240
++#define STATE_VERSION 2u
++#else
  #define STATE_VERSION 1u
- 
++#endif
++
 +static void state_path(char* out, size_t n)
 +{
 +    snprintf(out, n, "%s/state.bin", g_save_dir);
 +}
-+
+ 
  #define SS_WRAM 0x8000
  #define SS_VRAM 0x4000
- #define SS_OAM  0xA0
-@@ -285,8 +2198,10 @@ void gb_platform_save_state(GBContext* ctx)
+@@ -285,8 +2221,10 @@ void gb_platform_save_state(GBContext* ctx)
  {
      if (!ctx) return;
      mkdir("sdmc:/3ds", 0777);
@@ -3220,7 +3266,7 @@ index 9d2157a..6ed33fe 100644
      if (!f) return;
  
      uint32_t magic = STATE_MAGIC, ver = STATE_VERSION;
-@@ -318,7 +2233,9 @@ void gb_platform_save_state(GBContext* ctx)
+@@ -318,7 +2256,9 @@ void gb_platform_save_state(GBContext* ctx)
  void gb_platform_load_state(GBContext* ctx)
  {
      if (!ctx) return;
@@ -3232,7 +3278,7 @@ index 9d2157a..6ed33fe 100644
      uint32_t magic = 0, ver = 0;
      fread(&magic, 4, 1, f);
 diff --git a/runtime/src/ppu.c b/runtime/src/ppu.c
-index e29d1ad..b82b186 100644
+index e29d1ad..381958e 100644
 --- a/runtime/src/ppu.c
 +++ b/runtime/src/ppu.c
 @@ -9,6 +9,71 @@
@@ -3460,7 +3506,7 @@ index e29d1ad..b82b186 100644
      }
  
      if (ppu->window_triggered && window_enable) {
-@@ -347,18 +551,229 @@ static void render_sprites_scanline(GBPPU* ppu, GBContext* ctx, const uint8_t* b
+@@ -347,18 +551,243 @@ static void render_sprites_scanline(GBPPU* ppu, GBContext* ctx, const uint8_t* b
                  uint8_t palette = (sprite->flags & OAM_PALETTE) ? ppu->obp1 : ppu->obp0;
                  ppu->framebuffer[fb_base + screen_x] = apply_palette(color, palette);
              }
@@ -3482,6 +3528,20 @@ index e29d1ad..b82b186 100644
 + * Ver o comentario do topo do arquivo para o formato. Sem espaco, sem permissao
 + * ou sem pasta, o pedido e cancelado em vez de insistir a cada quadro.
 + */
++/* O formato GBDP e contrato externo: 160 colunas por linha, 86.460 B com as
++ * quatro tabelas. Na janela larga o PPU pinta GB_SCREEN_WIDTH colunas, entao os
++ * tres blocos de pixels sao recortados nas 160 nativas na hora de gravar; com
++ * 160 a gravacao continua um fwrite unico do buffer inteiro. */
++#define GBDP_VIEW_W 160
++static void gbrt_dump_pixels(FILE* f, const uint8_t* base) {
++    if (GB_SCREEN_WIDTH == GBDP_VIEW_W) {
++        fwrite(base, 1, GB_FRAMEBUFFER_SIZE, f);
++        return;
++    }
++    for (int y = 0; y < GB_SCREEN_HEIGHT; ++y)
++        fwrite(base + (size_t)y * GB_SCREEN_WIDTH, 1, GBDP_VIEW_W, f);
++}
++
 +static void gbrt_dump_grava(GBPPU* ppu, GBContext* ctx) {
 +    static int pasta_pronta = 0;
 +    char caminho[96];
@@ -3529,11 +3589,11 @@ index e29d1ad..b82b186 100644
 +    fwrite(ppu->bg_palette_ram, 1, 64, f);
 +    fwrite(ppu->obj_palette_ram, 1, 64, f);
 +    fwrite(ctx->vram, 1, VRAM_SIZE * 2, f);
-+    fwrite(gbrt_prov_tipo, 1, GB_FRAMEBUFFER_SIZE, f);
-+    fwrite(gbrt_prov_ref, 1, GB_FRAMEBUFFER_SIZE, f);
++    gbrt_dump_pixels(f, gbrt_prov_tipo);
++    gbrt_dump_pixels(f, gbrt_prov_ref);
 +    /* So o indice de cor; o RGB sai daqui na hora de ler, com as paletas e a
 +     * proveniencia que ja vao no arquivo (3 bytes por pixel pesariam demais). */
-+    fwrite(ppu->framebuffer, 1, GB_FRAMEBUFFER_SIZE, f);
++    gbrt_dump_pixels(f, ppu->framebuffer);
 +    /* No fim, a tabela por linha deste quadro: sem ela o comparador redesenha
 +     * tudo com a rolagem do fim e acusa a faixa do status bar como diferenca. */
 +    fwrite(gbrt_row_scy, 1, GB_SCREEN_HEIGHT, f);
@@ -3692,7 +3752,7 @@ index e29d1ad..b82b186 100644
  /**
   * @brief Convert framebuffer to RGB (DMG only; CGB writes RGB directly)
   */
-@@ -454,6 +869,7 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
+@@ -454,6 +883,7 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
  
                  /* CGB HDMA: transfer 16 bytes per HBlank */
                  if (ppu->hdma_active) {
@@ -3700,7 +3760,7 @@ index e29d1ad..b82b186 100644
                      uint16_t src = ppu->hdma_src;
                      uint16_t dst = 0x8000 | ppu->hdma_dst;
                      for (int i = 0; i < 16; i++) {
-@@ -490,9 +906,18 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
+@@ -490,9 +920,18 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
                      
                      /* Convert framebuffer to RGB - only if not already ready */
                      if (!ppu->frame_ready) {
@@ -3719,7 +3779,7 @@ index e29d1ad..b82b186 100644
                      }
                      
                      /* Hardware trace: VBlank state dump */
-@@ -529,10 +954,27 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
+@@ -529,10 +968,27 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
      }
  }
  
@@ -3748,7 +3808,7 @@ index e29d1ad..b82b186 100644
  uint8_t ppu_read_register(GBPPU* ppu, uint16_t addr) {
      switch (addr) {
          case 0xFF40: return ppu->lcdc;
-@@ -573,6 +1015,7 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
+@@ -573,6 +1029,7 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
                       (value & 0x80) ? "ON" : "OFF",
                       (value & 0x01) ? "ON" : "OFF", 
                       (value & 0x02) ? "ON" : "OFF");
@@ -3756,7 +3816,7 @@ index e29d1ad..b82b186 100644
              /* Check if LCD is being turned off */
              if ((ppu->lcdc & LCDC_LCD_ENABLE) && !(value & LCDC_LCD_ENABLE)) {
                  /* LCD turned off - reset to line 0 */
-@@ -604,13 +1047,41 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
+@@ -604,13 +1061,41 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
              break;
          case 0xFF46:
              /* OAM DMA transfer */
@@ -3798,7 +3858,7 @@ index e29d1ad..b82b186 100644
              }
              break;
          case 0xFF47: 
-@@ -620,8 +1091,12 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
+@@ -620,8 +1105,12 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
              break;
          case 0xFF48: ppu->obp0 = value; break;
          case 0xFF49: ppu->obp1 = value; break;

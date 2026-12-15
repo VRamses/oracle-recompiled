@@ -45,19 +45,31 @@ bash platform3ds/build.sh ages
 # output: C:/dev/out/3ds/oracle_of_ages.3dsx
 ```
 
+Wide top screen (optional, still experimental; the default build stays 160):
+
+```bash
+EXTRA_CMAKE="-DGBRT_VIEW_W=240" bash platform3ds/build.sh ages
+```
+
+It writes the same file names, so use `OUT_3DS=/c/dev/out/3ds-largo` to keep it
+apart from the default build, and bump `VERSAO_MINOR` / `VERSAO_MICRO` if the two
+should be told apart in Settings. `build.sh` always passes the width to CMake
+(160 unless told otherwise), so a build directory reused after a 240 build does
+not silently keep 240.
+
 ### From a fresh clone
 
 The port is not only these files: it also needs the runtime changes that live in
 the `gbrecomp` submodule (audio hooks, PPU hooks, the far-call trampoline, the
 recompiler's `--names` wiring) plus one recompiler fix, the OAM DMA overlay that
 dropped the `LD A,$CB` at ROM `0xC091` and produced the stray sprites during the
-room transition. They travel as one patch, `patches/gbrecomp-port-14-12-2026.diff`,
+room transition. They travel as one patch, `patches/gbrecomp-port-15-12-2026.diff`,
 generated against the submodule commit the repo pins (`9b6cb75`). Without it the
 submodule compiles, but `platform_3ds.c` will not link:
 
 ```bash
 git submodule update --init --recursive
-cd gbrecomp && git apply ../patches/gbrecomp-port-14-12-2026.diff && cd ..
+cd gbrecomp && git apply ../patches/gbrecomp-port-15-12-2026.diff && cd ..
 ```
 
 `git apply` with no output is success; `-v` lists the 11 files it touched. The
@@ -73,10 +85,18 @@ It leaves the submodule's own submodules (`enet`, `imgui`, `mgbdis`) alone, and
 
 ## What changes compared to the upstream backend
 
-1. **1.5x scale.** The blit was 1:1 (160x144 in the middle of the screen). Now
-   it is 240x216, with a sampling table (nearest neighbor) and a black border.
-   It is the largest size with square pixels that fits in the 240 px of height
-   of the top screen.
+1. **Top screen: 1.5x scale, or full screen with the wide build.** The blit was
+   1:1 (160x144 in the middle of the screen). The default now is 240x216, with a
+   sampling table (nearest neighbor) and a black border: the largest size with
+   square pixels that fits in the 240 px of height of the top screen. There is
+   also an opt-in wide build, `EXTRA_CMAKE="-DGBRT_VIEW_W=240"`: the PPU renders
+   240 columns and the blit covers all 400x240 (240x144 at 5/3, source column
+   `floor(i*3/5)`), with no border. Columns 0..159 land on the same screen pixels
+   as in the 160 build; columns 160..239 show what the game itself fills its map
+   with (the room's empty colour, the HUD's right panel), so the extra area
+   changes with the room. The default stays 160, and the build flag is the only
+   switch; the boot log says which one is running, `video: 240x216 na tela
+   400x240 em (80,12)` or `video: 400x240 na tela 400x240 em (0,0)`.
 2. **Save folder.** It was `sdmc:/3ds/linksawakening`; now it is
    `sdmc:/3ds/oracle`, configurable through `gb_platform_set_save_dir()`
    (the function existed in the contract and was not implemented).
