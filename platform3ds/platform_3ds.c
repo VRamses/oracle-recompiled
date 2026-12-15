@@ -50,8 +50,8 @@ uint8_t g_joypad_dpad    = 0xFF;  /* active low: Down, Up, Left, Right */
 
 /* Geometria da tela de cima. A tela de cima e 400x240 e o GBC tem pixel de 1:1;
  * as duas janelas usam a mesma razao nos dois eixos, entao nao ha distorcao
- * geometrica. O pixel nativo vira um bloco de 2x2 (janela nativa) ou de 1 a 2 px
- * por eixo (janela larga, 5/3): nao da para dizer que todo pixel sai quadrado.
+ * geometrica. O pixel nativo vira blocos de 2 ou 1 px por eixo nas duas janelas
+ * (nativa 3/2 e larga 5/3): nao da para dizer que todo pixel sai quadrado.
  *
  * Janela nativa (GBRT_VIEW_W=160): 3/2 = 240x216 em (80,12), com borda preta dos
  * dois lados (80 px nas laterais e 12 px em cima e embaixo).

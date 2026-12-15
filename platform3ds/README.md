@@ -94,18 +94,26 @@ It leaves the submodule's own submodules (`enet`, `imgui`, `mgbdis`) alone, and
    1:1 (160x144 in the middle of the screen). The default now is 240x216 at
    (80,12), with a sampling table (nearest neighbor) and a black border: 3/2 on
    both axes, so the geometry is exact and no distortion; each native pixel
-   becomes a 2x2 block. There is also an opt-in wide build,
+   becomes a block of 2 or 1 px per axis. There is also an opt-in wide build,
    `EXTRA_CMAKE="-DGBRT_VIEW_W=240"`: the PPU renders 240 columns and the blit
    covers all 400x240 (240x144 at 5/3, source column `floor(i*3/5)`), with no
    border. The ratio is 5/3 on both axes, so again no distortion, and each
    native pixel becomes a block of 2 or 1 px per axis. The native columns
    0..159 are the same PPU content in both builds, but they land on different
    screen pixels: x=0..266 in the wide build, x=80..319 in the 160 build. The
-   HUD's colour split at native column 128 follows: x=214..266 wide, x=272..319
-   in the 160 build. Columns 160..239 of the wide window show background only:
-   the PPU keeps sprites clipped at native x=160, the hardware rule, and the
-   game's map continues there with the room's empty colour and the HUD's right
-   panel. The extra area therefore changes with the room, and off-screen OAM
+   HUD background is tan `(255,214,140)` across the full width in both builds
+   (2,260 of the 2,560 px in the 160-wide HUD band, with 236 black and 64 red); native
+   columns 128..159 are flat tan, with no colour boundary, and they map to
+   x=214..266 in the wide build and x=272..319 in the 160 build. Native
+   columns 160..239 in the wide window are the continuation of the same 256 px
+   background map, not an empty panel: the PPU keeps sprites clipped at native
+   x=160, the hardware rule, so the extras show background only. What that
+   background is depends on the room and on SCX. In the opening (SCX 0) the
+   extras are flat: tan in the HUD and yellow `(255,231,16)` in the room, both
+   from the state palette. In the cave (SCX 8) the room extras are structured
+   rock `(90,16,16)`, `(156,90,0)` and black, plus a white strip `(255,255,255)`
+   at map column 30 (tile 0x80, attribute 0x09, palette 1; native columns
+   232..239 become destination columns 387..399, 13 x 213 px). Off-screen OAM
    entries the game parks beyond x=159 stay hidden as before. The default stays
    160, and the build flag is the only switch; the boot log says which one is
    running, `video: 240x216 na tela 400x240 em (80,12)` or `video: 400x240 na
@@ -148,6 +156,49 @@ It leaves the submodule's own submodules (`enet`, `imgui`, `mgbdis`) alone, and
 8. **Audio latency.** Wave buffers went from 1024 frames x 2 to 512 x 3, and
    the channel rate is trimmed at runtime (`audio_regula_anel`) to keep ~1024
    frames in the ring. See the section below.
+
+## Wide top screen validation (15/12/2026)
+
+The 160 build was checked against 41 opening dumps from the device (`q000` to
+`q040`, GBDP v2, SCY 112 to 152). With the per-line rule (rows 0 to 15 from map
+0x9C00 with SCY 240 and SCX 0; rows 16 to 143 from the map, SCY and SCX of the
+header), the render matches 23,040 of 23,040 index pixels in all 41 frames. The
+header-only rule misses 2,246 pixels in 30 frames (2,038 in q011 and q021),
+always in rows 0 to 15 and all of them are background; the HUD band is
+2,560/0. The HUD measurements behind item 1 are: in the 160-wide HUD band,
+2,260 tan `(255,214,140)`, 236 black and 64 red; columns 128 to 159 are flat tan
+and no palette switch happens inside a frame.
+
+The 400x240 evidence is a real run of the 1.5.9 wide build in Azahar 2127.1 (not
+the device), in a cave room (room 5, dungeon 13), with 12 `topo` and v3 dumps.
+The v3 row tables read rows 0 to 15 as LCDC 0xEF, map 0x9C00, SCY 240, SCX 0,
+and rows 16 to 143 as LCDC 0xE7, map 0x9800, SCY 32, SCX 8. With the per-line
+rule the render reproduces the real 400x240 top pixel by pixel: per frame
+64,080 visible, 31,920 extras, 10,800 HUD and 85,200 room, with 0 difference in
+each band; over the 12 dumps the totals are 768,960 / 383,040 / 129,600 /
+1,022,400, all with 0 difference. The 160 index closes 23,040/0. The 400-wide
+HUD has 9,861 tan, 789 black and 150 red; its 133 extra columns (3,591 px) are
+pure tan. The tile base follows the hardware (0x8000 with LCDC bit 4 set,
+0x9000 signed otherwise); in the measured frames bit 4 is clear, so their
+background tiles exercise the signed 0x9000 path only.
+
+Limits: the 1.5.9 wide build has not run on a device. The 12 `topo` dumps are
+identical, so the 400x240 evidence is one static cave frame, with no real
+400x240 dump of the opening, another room, map scrolling with the HUD, menus or
+a transition.
+
+The ~30 fps seen in Azahar (worst frame 30.586 to 33.586 ms) belongs to the
+host, not to the device. On the device the 1.5.8 build measured 57.5 to 59.8
+fps; for the wide 1.5.9 the extrapolation is 13.0 to 13.9 ms per frame against
+the 16.7 ms budget. The opening extra colours come from the state palette, not
+from a device measurement; the cave extras were measured. In the cave,
+`clip=true` and `clip=false` both give 0 difference, because no sprite crosses
+x=160 there; the D5 clip decision rests on the hardware rule and the six
+opening frames.
+
+Sources: `C:\dev\out\estudo-escala\validacao.md` (revision 2), with
+`valida-41-rgb.json`, `valida-azahar.json`, `resumo-12.json` and
+`azahar-159-dump\` in the same folder.
 
 ## Audio: the ring, the rate and the measured latency
 
@@ -403,6 +454,9 @@ test `hud/hud_itens_anel_test.c` proves that the 128 names fit and draw, and
 that the rendered strip is equal to the reference text in each game.
 
 ## What has not yet been seen on the device
+
+The wide build (1.5.9) has not been run on a device yet; the validation section
+above records what the Azahar run covers and what remains extrapolated.
 
 The orientation of the top screen framebuffer (90 degree rotation and the line
 mirror) is implemented as `idx = (x*240 + (239-y))*3`, with 3 bytes B,G,R.
