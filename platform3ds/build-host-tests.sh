@@ -118,6 +118,13 @@ if compila hud/hud_splash_preview.exe hud/hud.c hud/hud_ring_names.c hud/hud_spl
 fi
 
 echo
+echo "=== sonda do quadro congelado do splash (hud_splash_probe) ==="
+if compila hud/hud_splash_probe.exe hud/hud.c hud/hud_ring_names.c hud/hud_splash.c \
+        hud/hud_splash_probe.c; then
+    ( cd hud && ./hud_splash_probe.exe ) || falhou=1
+fi
+
+echo
 echo "=== teste do log de boot (boot_log_test) ==="
 if compila boot_log_test.exe boot_log.c boot_log_test.c; then
     ./boot_log_test.exe || falhou=1
