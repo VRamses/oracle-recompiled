@@ -107,11 +107,18 @@ if [ "$TARGET" != "test" ] && [ -n "$VIEW_W" ]; then
     VIEW_ARG="-DGBRT_VIEW_W=$VIEW_W"
 fi
 
+# O PPU_TIME vai ligado por padrao: e como o 1.5.8 e o 1.5.9 enviados foram
+# compilados, e e de onde saem as linhas "fases:" e "ppu:" do log (o custo do
+# PPU dentro do cpu). Sem isso, um build limpo perdia a flag que estava so no
+# cache e o log do aparelho deixava de mostrar o ppu:. Para desligar:
+# GBRT_PPU_TIME_BUILD=OFF no ambiente ou -DGBRT_PPU_TIME_BUILD=OFF no
+# EXTRA_CMAKE (o EXTRA_CMAKE entra depois e ganha).
 cmake -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
       -DGAME="$TARGET" \
       -DGBRT_OPT="${GBRT_OPT:--O2}" \
       -DGBRT_LTO="${GBRT_LTO:-OFF}" \
+      -DGBRT_PPU_TIME_BUILD="${GBRT_PPU_TIME_BUILD:-ON}" \
       -DGBRT_PROFILE_BUILD="${GBRT_PROFILE_BUILD:-OFF}" \
       ${EXTRA_CMAKE:-} \
       ${VIEW_ARG} \

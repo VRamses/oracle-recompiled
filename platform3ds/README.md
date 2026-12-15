@@ -57,6 +57,11 @@ should be told apart in Settings. `build.sh` always passes the width to CMake
 (160 unless told otherwise), so a build directory reused after a 240 build does
 not silently keep 240.
 
+`build.sh` also turns `GBRT_PPU_TIME_BUILD` ON by default, as in the shipped
+1.5.8 and 1.5.9: that is where the `ppu:` line of the card log comes from.
+`GBRT_PPU_TIME_BUILD=OFF` (or `-DGBRT_PPU_TIME_BUILD=OFF` in `EXTRA_CMAKE`)
+turns the instrumentation off.
+
 ### From a fresh clone
 
 The port is not only these files: it also needs the runtime changes that live in
@@ -220,6 +225,14 @@ with a counter, on the card only `perf:` answers whether the game really is at
 buffer thrown away, that is, a click). The fps comes out in tenths by integer
 arithmetic, because floating point `printf` on devkitARM is one more setting to
 go wrong in the `.cia`.
+
+On the same beat come two more lines. `fases:` gives the average of each part of
+the frame in microseconds (`cpu`, `audio`, `desenho`, `swap`, `espera`), and
+`ppu:` gives the background and sprite share of the PPU inside the CPU time:
+`ppu: fundo 1604 us, sprites 135 us, soma 1740 us, de 5829 us no cpu`. The
+`ppu:` line only exists when the build has `GBRT_PPU_TIME_BUILD` ON, which is
+the default in `build.sh`; it is the line that measures the cost of the wide
+window on the device.
 
 The **first** line is always `preinit:`, and it does not come from `main()`: it
 comes from a C constructor, which the libctru `crt0` runs before any code of the
