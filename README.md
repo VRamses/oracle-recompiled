@@ -19,9 +19,10 @@ same treatment here: one monorepo, two binaries, one shared runtime.
 ## New Nintendo 3DS / 2DS port
 
 A native libctru backend runs both games on a New 3DS / New 2DS XL with both
-screens in use: top screen = the game at 1.5x scale (240x216), or, with the
-opt-in wide build (`-DGBRT_VIEW_W=240`), filling the whole 400x240 with square
-pixels (240x144 at 5/3); bottom screen =
+screens in use: top screen = the game at 3/2 scale (240x216 at (80,12), black
+border), or, with the opt-in wide build (`-DGBRT_VIEW_W=240`), the PPU's 240
+columns filling the whole 400x240 at 5/3 (400x240 exact, no distortion; each
+native pixel becomes a 2 or 1 px block per axis); bottom screen =
 a live HUD with inventory / items / rings. At startup both screens show a
 Triforce splash, with nothing else on the screen, and the bottom screen keeps
 the Triforce while the game is still on its own logo, title screen and file

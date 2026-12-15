@@ -282,17 +282,18 @@ index 03aed26..23e9f0d 100644
   * CPU State
   * ========================================================================== */
 diff --git a/runtime/include/ppu.h b/runtime/include/ppu.h
-index 2f22e55..f035d38 100644
+index 2f22e55..99da7b5 100644
 --- a/runtime/include/ppu.h
 +++ b/runtime/include/ppu.h
-@@ -17,7 +17,18 @@ extern "C" {
+@@ -17,7 +17,24 @@ extern "C" {
   * Constants
   * ========================================================================== */
  
 -#define GB_SCREEN_WIDTH    160
 +/* Largura da janela do PPU. 160 e a tela nativa do GBC; 240 e a janela larga
-+ * que a tela de cima do 3DS mostra a 5/3 (400x240 exatos, pixel quadrado). O
-+ * valor tem de ser igual em todo arquivo que inclui este cabecalho, porque
++ * que a tela de cima do 3DS mostra a 5/3 (400x240 exatos, proporcao 5:3 sem
++ * distorcao geometrica; cada pixel nativo vira um bloco de 2 ou 1 px por eixo).
++ * O valor tem de ser igual em todo arquivo que inclui este cabecalho, porque
 + * GBPPU e GB_FRAMEBUFFER_SIZE mudam com ele; no 3DS a flag e aplicada por
 + * fonte no CMake, para nao entrar no AOT. */
 +#ifndef GBRT_VIEW_W
@@ -302,10 +303,15 @@ index 2f22e55..f035d38 100644
 +#error "GBRT_VIEW_W: use 160 ou 240"
 +#endif
 +#define GB_SCREEN_WIDTH    GBRT_VIEW_W
++/* Largura nativa da tela do GBC. Os sprites continuam recortados nela mesmo na
++ * janela larga: fora das 160 colunas a janela mostra so o fundo, que e o que o
++ * jogo escreve no mapa; sprite estacionado fora da tela nativa nao aparece. A
++ * regra e a mesma do hardware, onde o sprite so existe dentro das 160 colunas. */
++#define GB_NATIVE_WIDTH    160
  #define GB_SCREEN_HEIGHT   144
  #define GB_FRAMEBUFFER_SIZE (GB_SCREEN_WIDTH * GB_SCREEN_HEIGHT)
  
-@@ -172,6 +183,14 @@ void ppu_reset(GBPPU* ppu);
+@@ -172,6 +189,14 @@ void ppu_reset(GBPPU* ppu);
   */
  void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles);
  
@@ -320,7 +326,7 @@ index 2f22e55..f035d38 100644
  /**
   * @brief Read LCD register
   */
-@@ -202,6 +221,23 @@ const uint32_t* ppu_get_framebuffer(GBPPU* ppu);
+@@ -202,6 +227,23 @@ const uint32_t* ppu_get_framebuffer(GBPPU* ppu);
   */
  void ppu_render_scanline(GBPPU* ppu, GBContext* ctx);
  
@@ -989,10 +995,10 @@ index ed6f435..1f1e105 100644
               // DBG_GENERAL("Interpreter: Executing HRAM at 0x%04X", ctx->pc);
               // if (ctx->pc == 0xFFB6) {
 diff --git a/runtime/src/platform_3ds.c b/runtime/src/platform_3ds.c
-index 9d2157a..8e0f20e 100644
+index 9d2157a..dd25783 100644
 --- a/runtime/src/platform_3ds.c
 +++ b/runtime/src/platform_3ds.c
-@@ -1,15 +1,15 @@
+@@ -1,86 +1,210 @@
  /*
 - * platform_3ds.c — Nintendo 3DS backend for the gb-recompiled runtime.
 + * platform_3ds.c - Nintendo 3DS backend for the gb-recompiled runtime.
@@ -1007,11 +1013,13 @@ index 9d2157a..8e0f20e 100644
   *
   * The 3DS top screen is 400x240. Its framebuffer is stored rotated 90°
 - * (column-major, 240 tall in memory) — see fb_plot() below. The GB image
-+ * (column-major, 240 tall in memory) - see fb_plot() below. The GB image
-  * (160x144) is blitted 1:1, centered, leaving a border. Integer/▒fractional
-  * upscaling is a later optimization.
+- * (160x144) is blitted 1:1, centered, leaving a border. Integer/▒fractional
+- * upscaling is a later optimization.
++ * (column-major, 240 tall in memory) - see fb_plot() below. The GB image is
++ * blitted scaled to the top screen: 240x216 at (80,12) for the native 160-wide
++ * window (3/2), or 400x240 at (0,0) for the wide 240-wide window (5/3).
   */
-@@ -17,70 +17,193 @@
+ 
  #include "platform_sdl.h"   /* the contract */
  #include "gbrt.h"           /* GBContext + GBPlatformCallbacks */
  #include "ppu.h"            /* GBPPU for save-state */
@@ -1047,17 +1055,18 @@ index 9d2157a..8e0f20e 100644
  #define TOP_W 400
  #define TOP_H 240
  
-+/* Geometria da tela de cima. Sempre pixel quadrado (o GBC tem pixel de 1:1 e a
-+ * tela de cima e 400x240).
++/* Geometria da tela de cima. A tela de cima e 400x240 e o GBC tem pixel de 1:1;
++ * as duas janelas usam a mesma razao nos dois eixos, entao nao ha distorcao
++ * geometrica. O pixel nativo vira um bloco de 2x2 (janela nativa) ou de 1 a 2 px
++ * por eixo (janela larga, 5/3): nao da para dizer que todo pixel sai quadrado.
 + *
-+ * Janela nativa (GBRT_VIEW_W=160): 1,5x = 240x216 em (80,12), com borda preta dos
-+ * dois lados. E o maior tamanho que preserva pixel quadrado em 240 de altura (2x
-+ * daria 288 e estouraria).
++ * Janela nativa (GBRT_VIEW_W=160): 3/2 = 240x216 em (80,12), com borda preta dos
++ * dois lados (80 px nas laterais e 12 px em cima e embaixo).
 + *
 + * Janela larga (GBRT_VIEW_W=240): 5/3 = 400x240 exatos, tela cheia. 240 colunas
-+ * do PPU viram 400 de destino e as 144 linhas viram 240; a razao 5/3 nos dois
-+ * eixos e o que mantem o pixel quadrado, e a unica forma de preencher a tela sem
-+ * distorcer: 160 colunas a 2,5x dariam 400 de largura mas 360 de altura. */
++ * do PPU viram 400 de destino e as 144 linhas viram 240; e a unica razao que
++ * enche 400x240 sem distorcer: 160 colunas a 2,5x dariam 400 de largura mas 360
++ * de altura. */
 +#if GB_W == 240
 +#define SCALE_NUM 5
 +#define SCALE_DEN 3
@@ -1223,7 +1232,7 @@ index 9d2157a..8e0f20e 100644
      for (int i = 0; i < AWBUF_N; ++i) {
          if (g_wbuf[i].status != NDSP_WBUF_DONE && g_wbuf[i].status != NDSP_WBUF_FREE)
              continue;
-@@ -97,6 +220,10 @@ static void audio_update(void)
+@@ -97,6 +221,10 @@ static void audio_update(void)
          DSP_FlushDataCache(g_wbuf_mem[i], AWBUF_FR * 2 * sizeof(int16_t));
          g_wbuf[i].nsamples = AWBUF_FR;
          ndspChnWaveBufAdd(0, &g_wbuf[i]);
@@ -1234,7 +1243,7 @@ index 9d2157a..8e0f20e 100644
      }
  }
  
-@@ -104,115 +231,1572 @@ static void xb_on_audio_sample(GBContext* ctx, int16_t left, int16_t right)
+@@ -104,115 +232,1573 @@ static void xb_on_audio_sample(GBContext* ctx, int16_t left, int16_t right)
  {
      (void)ctx;
      int nw = (g_aw + 1) & (ARING - 1);
@@ -1956,8 +1965,9 @@ index 9d2157a..8e0f20e 100644
 +    }
 +
 +    /* Caminho sincrono: limpa a moldura (so na primeira vez que o buffer
-+     * aparece) e desenha a area do jogo ampliada 1,5x com vizinho mais proximo,
-+     * que mantem o pixel do GBC duro.
++     * aparece) e desenha a area do jogo com a escala da janela (3/2 na nativa,
++     * 5/3 na larga) por vizinho mais proximo, que mantem a borda dura do pixel
++     * do GBC.
 +     *
 +     * A troca de buffer fica AQUI, o mais cedo possivel dentro do quadro, e nao
 +     * depois da espera do vsync. Medido no New 2DS em 1.0.13: com a troca depois
@@ -2711,7 +2721,7 @@ index 9d2157a..8e0f20e 100644
  bool gb_platform_init(int scale)
  {
 -    (void)scale;                 /* 3DS: fixed 1:1 centered blit for now */
-+    (void)scale;                 /* 3DS: escala fixa 1,5x (240x216) */
++    (void)scale;                 /* 3DS: escala vem da janela (3/2 ou 5/3) */
 +
 +    /* Primeira coisa do boot: abre o log no cartao SD. Num .cia o printf nao
 +     * aparece em lugar nenhum, entao este arquivo e o unico canal de
@@ -2855,7 +2865,7 @@ index 9d2157a..8e0f20e 100644
      g_ctx = NULL;
  }
  
-@@ -225,6 +1809,61 @@ void gb_platform_register_context(GBContext* ctx)
+@@ -225,6 +1811,61 @@ void gb_platform_register_context(GBContext* ctx)
      cbs.load_battery_ram = xb_load_battery_ram;
      cbs.save_battery_ram = xb_save_battery_ram;
      gb_set_platform_callbacks(ctx, &cbs);
@@ -2917,7 +2927,7 @@ index 9d2157a..8e0f20e 100644
  }
  
  /* --- Input -------------------------------------------------------------- */
-@@ -232,14 +1871,108 @@ void gb_platform_register_context(GBContext* ctx)
+@@ -232,14 +1873,108 @@ void gb_platform_register_context(GBContext* ctx)
  bool gb_platform_poll_events(GBContext* ctx)
  {
      (void)ctx;
@@ -3028,7 +3038,7 @@ index 9d2157a..8e0f20e 100644
      if (k & (KEY_DUP    | KEY_CPAD_UP))    dpad &= ~0x04;
      if (k & (KEY_DDOWN  | KEY_CPAD_DOWN))  dpad &= ~0x08;
      if (k & (KEY_DLEFT  | KEY_CPAD_LEFT))  dpad &= ~0x02;
-@@ -261,19 +1994,222 @@ uint8_t gb_platform_get_joypad(void)
+@@ -261,19 +1996,222 @@ uint8_t gb_platform_get_joypad(void)
      return g_joypad_buttons & g_joypad_dpad;
  }
  
@@ -3253,7 +3263,7 @@ index 9d2157a..8e0f20e 100644
  
  #define SS_WRAM 0x8000
  #define SS_VRAM 0x4000
-@@ -285,8 +2221,10 @@ void gb_platform_save_state(GBContext* ctx)
+@@ -285,8 +2223,10 @@ void gb_platform_save_state(GBContext* ctx)
  {
      if (!ctx) return;
      mkdir("sdmc:/3ds", 0777);
@@ -3266,7 +3276,7 @@ index 9d2157a..8e0f20e 100644
      if (!f) return;
  
      uint32_t magic = STATE_MAGIC, ver = STATE_VERSION;
-@@ -318,7 +2256,9 @@ void gb_platform_save_state(GBContext* ctx)
+@@ -318,7 +2258,9 @@ void gb_platform_save_state(GBContext* ctx)
  void gb_platform_load_state(GBContext* ctx)
  {
      if (!ctx) return;
@@ -3278,7 +3288,7 @@ index 9d2157a..8e0f20e 100644
      uint32_t magic = 0, ver = 0;
      fread(&magic, 4, 1, f);
 diff --git a/runtime/src/ppu.c b/runtime/src/ppu.c
-index e29d1ad..381958e 100644
+index e29d1ad..0b506ed 100644
 --- a/runtime/src/ppu.c
 +++ b/runtime/src/ppu.c
 @@ -9,6 +9,71 @@
@@ -3506,7 +3516,22 @@ index e29d1ad..381958e 100644
      }
  
      if (ppu->window_triggered && window_enable) {
-@@ -347,18 +551,243 @@ static void render_sprites_scanline(GBPPU* ppu, GBContext* ctx, const uint8_t* b
+@@ -319,9 +523,13 @@ static void render_sprites_scanline(GBPPU* ppu, GBContext* ctx, const uint8_t* b
+ 
+         bool behind_bg = (sprite->flags & OAM_PRIORITY);
+ 
++        /* Sprites param na largura nativa (160), tambem na janela larga de 240:
++         * fora das 160 colunas a janela mostra so o fundo. E a mesma regra do
++         * hardware, onde sprite fora da tela nativa nunca aparece; o jogo
++         * estaciona algumas entradas de OAM fora das 160 colunas. */
+         for (int px = 0; px < 8; px++) {
+             int screen_x = sprite_x + px;
+-            if (screen_x < 0 || screen_x >= GB_SCREEN_WIDTH) continue;
++            if (screen_x < 0 || screen_x >= GB_NATIVE_WIDTH) continue;
+ 
+             int bit_pos = (sprite->flags & OAM_FLIP_X) ? px : (7 - px);
+             uint8_t color = ((lo >> bit_pos) & 1) | (((hi >> bit_pos) & 1) << 1);
+@@ -347,18 +555,243 @@ static void render_sprites_scanline(GBPPU* ppu, GBContext* ctx, const uint8_t* b
                  uint8_t palette = (sprite->flags & OAM_PALETTE) ? ppu->obp1 : ppu->obp0;
                  ppu->framebuffer[fb_base + screen_x] = apply_palette(color, palette);
              }
@@ -3752,7 +3777,7 @@ index e29d1ad..381958e 100644
  /**
   * @brief Convert framebuffer to RGB (DMG only; CGB writes RGB directly)
   */
-@@ -454,6 +883,7 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
+@@ -454,6 +887,7 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
  
                  /* CGB HDMA: transfer 16 bytes per HBlank */
                  if (ppu->hdma_active) {
@@ -3760,7 +3785,7 @@ index e29d1ad..381958e 100644
                      uint16_t src = ppu->hdma_src;
                      uint16_t dst = 0x8000 | ppu->hdma_dst;
                      for (int i = 0; i < 16; i++) {
-@@ -490,9 +920,18 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
+@@ -490,9 +924,18 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
                      
                      /* Convert framebuffer to RGB - only if not already ready */
                      if (!ppu->frame_ready) {
@@ -3779,7 +3804,7 @@ index e29d1ad..381958e 100644
                      }
                      
                      /* Hardware trace: VBlank state dump */
-@@ -529,10 +968,27 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
+@@ -529,10 +972,27 @@ void ppu_tick(GBPPU* ppu, GBContext* ctx, uint32_t cycles) {
      }
  }
  
@@ -3808,7 +3833,7 @@ index e29d1ad..381958e 100644
  uint8_t ppu_read_register(GBPPU* ppu, uint16_t addr) {
      switch (addr) {
          case 0xFF40: return ppu->lcdc;
-@@ -573,6 +1029,7 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
+@@ -573,6 +1033,7 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
                       (value & 0x80) ? "ON" : "OFF",
                       (value & 0x01) ? "ON" : "OFF", 
                       (value & 0x02) ? "ON" : "OFF");
@@ -3816,7 +3841,7 @@ index e29d1ad..381958e 100644
              /* Check if LCD is being turned off */
              if ((ppu->lcdc & LCDC_LCD_ENABLE) && !(value & LCDC_LCD_ENABLE)) {
                  /* LCD turned off - reset to line 0 */
-@@ -604,13 +1061,41 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
+@@ -604,13 +1065,41 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
              break;
          case 0xFF46:
              /* OAM DMA transfer */
@@ -3858,7 +3883,7 @@ index e29d1ad..381958e 100644
              }
              break;
          case 0xFF47: 
-@@ -620,8 +1105,12 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
+@@ -620,8 +1109,12 @@ void ppu_write_register(GBPPU* ppu, GBContext* ctx, uint16_t addr, uint8_t value
              break;
          case 0xFF48: ppu->obp0 = value; break;
          case 0xFF49: ppu->obp1 = value; break;

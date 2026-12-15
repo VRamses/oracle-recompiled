@@ -9,9 +9,9 @@
  *   ndsp (audio), apt (app lifecycle), sdmc (file I/O via newlib stdio).
  *
  * The 3DS top screen is 400x240. Its framebuffer is stored rotated 90°
- * (column-major, 240 tall in memory) - see fb_plot() below. The GB image
- * (160x144) is blitted 1:1, centered, leaving a border. Integer/▒fractional
- * upscaling is a later optimization.
+ * (column-major, 240 tall in memory) - see fb_plot() below. The GB image is
+ * blitted scaled to the top screen: 240x216 at (80,12) for the native 160-wide
+ * window (3/2), or 400x240 at (0,0) for the wide 240-wide window (5/3).
  */
 
 #include "platform_sdl.h"   /* the contract */
@@ -48,17 +48,18 @@ uint8_t g_joypad_dpad    = 0xFF;  /* active low: Down, Up, Left, Right */
 #define TOP_W 400
 #define TOP_H 240
 
-/* Geometria da tela de cima. Sempre pixel quadrado (o GBC tem pixel de 1:1 e a
- * tela de cima e 400x240).
+/* Geometria da tela de cima. A tela de cima e 400x240 e o GBC tem pixel de 1:1;
+ * as duas janelas usam a mesma razao nos dois eixos, entao nao ha distorcao
+ * geometrica. O pixel nativo vira um bloco de 2x2 (janela nativa) ou de 1 a 2 px
+ * por eixo (janela larga, 5/3): nao da para dizer que todo pixel sai quadrado.
  *
- * Janela nativa (GBRT_VIEW_W=160): 1,5x = 240x216 em (80,12), com borda preta dos
- * dois lados. E o maior tamanho que preserva pixel quadrado em 240 de altura (2x
- * daria 288 e estouraria).
+ * Janela nativa (GBRT_VIEW_W=160): 3/2 = 240x216 em (80,12), com borda preta dos
+ * dois lados (80 px nas laterais e 12 px em cima e embaixo).
  *
  * Janela larga (GBRT_VIEW_W=240): 5/3 = 400x240 exatos, tela cheia. 240 colunas
- * do PPU viram 400 de destino e as 144 linhas viram 240; a razao 5/3 nos dois
- * eixos e o que mantem o pixel quadrado, e a unica forma de preencher a tela sem
- * distorcer: 160 colunas a 2,5x dariam 400 de largura mas 360 de altura. */
+ * do PPU viram 400 de destino e as 144 linhas viram 240; e a unica razao que
+ * enche 400x240 sem distorcer: 160 colunas a 2,5x dariam 400 de largura mas 360
+ * de altura. */
 #if GB_W == 240
 #define SCALE_NUM 5
 #define SCALE_DEN 3
@@ -905,8 +906,9 @@ void gb_platform_render_frame(const uint32_t* framebuffer)
     }
 
     /* Caminho sincrono: limpa a moldura (so na primeira vez que o buffer
-     * aparece) e desenha a area do jogo ampliada 1,5x com vizinho mais proximo,
-     * que mantem o pixel do GBC duro.
+     * aparece) e desenha a area do jogo com a escala da janela (3/2 na nativa,
+     * 5/3 na larga) por vizinho mais proximo, que mantem a borda dura do pixel
+     * do GBC.
      *
      * A troca de buffer fica AQUI, o mais cedo possivel dentro do quadro, e nao
      * depois da espera do vsync. Medido no New 2DS em 1.0.13: com a troca depois
@@ -1659,7 +1661,7 @@ __attribute__((constructor)) static void primeiro_marco(void)
 
 bool gb_platform_init(int scale)
 {
-    (void)scale;                 /* 3DS: escala fixa 1,5x (240x216) */
+    (void)scale;                 /* 3DS: escala vem da janela (3/2 ou 5/3) */
 
     /* Primeira coisa do boot: abre o log no cartao SD. Num .cia o printf nao
      * aparece em lugar nenhum, entao este arquivo e o unico canal de

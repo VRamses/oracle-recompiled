@@ -85,18 +85,26 @@ It leaves the submodule's own submodules (`enet`, `imgui`, `mgbdis`) alone, and
 
 ## What changes compared to the upstream backend
 
-1. **Top screen: 1.5x scale, or full screen with the wide build.** The blit was
-   1:1 (160x144 in the middle of the screen). The default now is 240x216, with a
-   sampling table (nearest neighbor) and a black border: the largest size with
-   square pixels that fits in the 240 px of height of the top screen. There is
-   also an opt-in wide build, `EXTRA_CMAKE="-DGBRT_VIEW_W=240"`: the PPU renders
-   240 columns and the blit covers all 400x240 (240x144 at 5/3, source column
-   `floor(i*3/5)`), with no border. Columns 0..159 land on the same screen pixels
-   as in the 160 build; columns 160..239 show what the game itself fills its map
-   with (the room's empty colour, the HUD's right panel), so the extra area
-   changes with the room. The default stays 160, and the build flag is the only
-   switch; the boot log says which one is running, `video: 240x216 na tela
-   400x240 em (80,12)` or `video: 400x240 na tela 400x240 em (0,0)`.
+1. **Top screen: 3/2 scale, or full screen with the wide build.** The blit was
+   1:1 (160x144 in the middle of the screen). The default now is 240x216 at
+   (80,12), with a sampling table (nearest neighbor) and a black border: 3/2 on
+   both axes, so the geometry is exact and no distortion; each native pixel
+   becomes a 2x2 block. There is also an opt-in wide build,
+   `EXTRA_CMAKE="-DGBRT_VIEW_W=240"`: the PPU renders 240 columns and the blit
+   covers all 400x240 (240x144 at 5/3, source column `floor(i*3/5)`), with no
+   border. The ratio is 5/3 on both axes, so again no distortion, and each
+   native pixel becomes a block of 2 or 1 px per axis. The native columns
+   0..159 are the same PPU content in both builds, but they land on different
+   screen pixels: x=0..266 in the wide build, x=80..319 in the 160 build. The
+   HUD's colour split at native column 128 follows: x=214..266 wide, x=272..319
+   in the 160 build. Columns 160..239 of the wide window show background only:
+   the PPU keeps sprites clipped at native x=160, the hardware rule, and the
+   game's map continues there with the room's empty colour and the HUD's right
+   panel. The extra area therefore changes with the room, and off-screen OAM
+   entries the game parks beyond x=159 stay hidden as before. The default stays
+   160, and the build flag is the only switch; the boot log says which one is
+   running, `video: 240x216 na tela 400x240 em (80,12)` or `video: 400x240 na
+   tela 400x240 em (0,0)`.
 2. **Save folder.** It was `sdmc:/3ds/linksawakening`; now it is
    `sdmc:/3ds/oracle`, configurable through `gb_platform_set_save_dir()`
    (the function existed in the contract and was not implemented).

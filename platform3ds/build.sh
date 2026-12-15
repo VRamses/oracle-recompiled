@@ -92,14 +92,15 @@ fi
 mkdir -p "$BUILD"
 cd "$BUILD" || exit 9
 
-# Largura do PPU: 160 e o port normal (240x216 no centro da tela de 1.5x) e 240
-# e a janela larga (400x240 inteiros, 240x144 ampliado por 5/3). Vem de
-# GBRT_VIEW_W no ambiente ou de -DGBRT_VIEW_W=... no EXTRA_CMAKE. O padrao 160
-# vai sempre na linha do cmake: sem isso o cache do build-3ds-ages guarda o 240
-# de uma build anterior e o proximo build sai largo sem avisar.
+# Largura do PPU: 160 e o port normal (240x216 no centro, escala 3/2) e 240 e a
+# janela larga (400x240 inteiros, 240x144 ampliado por 5/3). Vem de GBRT_VIEW_W
+# no ambiente ou de -DGBRT_VIEW_W=... no EXTRA_CMAKE. O padrao 160 vai sempre na
+# linha do cmake: sem isso o cache do build-3ds-ages guarda o 240 de uma build
+# anterior e o proximo build sai largo sem avisar. O EXTRA_CMAKE que fala de
+# GBRT_VIEW_W (em qualquer forma) ganha do ambiente.
 VIEW_W="${GBRT_VIEW_W:-160}"
 case "${EXTRA_CMAKE:-}" in
-    *GBRT_VIEW_W=*) VIEW_W="" ;;
+    *GBRT_VIEW_W*) VIEW_W="" ;;
 esac
 VIEW_ARG=""
 if [ "$TARGET" != "test" ] && [ -n "$VIEW_W" ]; then
