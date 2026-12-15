@@ -29,6 +29,17 @@ text panel on the bottom screen is kept as a diagnostic mode (**SELECT** held
 while the app starts). See [`platform3ds/`](platform3ds/) for the
 backend, the build script and the full walkthrough.
 
+The 3DS loop advances exactly one Game Boy frame per VBlank, even while the game
+has its LCD off, and the audio path keeps 33 ms of latency instead of 176 ms.
+Both changes come from one device log: a room transition that runs with the LCD
+disabled used to batch nine emulated frames into one call (58.0 fps, 127 ms of
+CPU inside a single `gb_run_frame`, 176 ms of audio delivered at once). The
+runtime now stops the emulated CPU at the frame budget and the loop waits for the
+VBlank every turn, with the trade-off that the 0.436 s the game spends with the
+LCD off shows the last frame frozen (a real GBC blanks the screen there). The
+numbers, the host simulation of the audio ring and what is still unconfirmed on
+hardware are in [`platform3ds/README.md`](platform3ds/README.md#audio-the-ring-the-rate-and-the-measured-latency).
+
 **This repository ships no game data.** You bring your own ROM and the
 community disassembly; the game-derived tables and icons are regenerated
 locally:

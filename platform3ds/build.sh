@@ -31,13 +31,16 @@ TOOLCHAIN="$ROOT/platform3ds/3ds-toolchain.cmake"
 # abertura com a triforce, no lugar do painel de log dos 10 s iniciais.
 # O makerom recusa micro acima de 15, entao a leva que passa do 1.0.15 sobe o
 # minor: 1.1.0 e o port com o seletor de idioma, 1.2.0 a abertura com a triforce, 1.4.0 a triforce que fica ate o jogo comecar e 1.5.0 a triforce acesa na tela de baixo ate o jogador escolher o arquivo.
+# 1.5.7 a correcao do artefato da transicao (emissor do recompilador) e 1.5.8 o
+# ritmo de quadro (um quadro por VBlank, com o LCD ligado ou desligado) com o
+# atraso de som cortado de 176 ms para ~33 ms.
 # O numero aparece em Ajustes do aparelho e serve para saber qual build esta
 # instalado sem abrir o jogo. A versao que aparece la e o u16 do TMD, no
 # formato 3DS (major<<10 | minor<<4 | micro); o makerom 0.19 grava so
 # (major<<10 | micro) e descarta o minor, entao o .cia e corrigido depois de
 # empacotado por tools/cia_versao.mjs (senao todo build aparece como 1.0.x).
 VERSAO_MINOR="${VERSAO_MINOR:-5}"
-VERSAO_MICRO="${VERSAO_MICRO:-0}"
+VERSAO_MICRO="${VERSAO_MICRO:-8}"
 
 mkdir -p "$OUT"
 
@@ -151,7 +154,7 @@ if [ -f "$MK" ]; then
     ls -l "$OUT/$NAME.cia"
     # O makerom grava (major << 10) | micro no campo de versao (descarta o
     # minor). Regrava o u16 no TMD e no ticket no formato 3DS de verdade, para
-    # Ajustes mostrar 1.5.7 em vez de 1.0.7. Nao mexe em tamanho nem em assinatura.
+    # Ajustes mostrar 1.5.8 em vez de 1.0.8. Nao mexe em tamanho nem em assinatura.
     NODE="${NODE:-/c/Program Files/nodejs/node.exe}"
     "$NODE" "$ROOT/tools/cia_versao.mjs" "$OUT/$NAME.cia" 1 "$VERSAO_MINOR" "$VERSAO_MICRO" \
         || { echo "FALHOU gravar a versao no .cia"; exit 1; }

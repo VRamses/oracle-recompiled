@@ -95,6 +95,57 @@ It leaves the submodule's own submodules (`enet`, `imgui`, `mgbdis`) alone, and
    `build.sh` disassembles the `main` function of the ELF and fails the build if
    it does not call `gb_platform_poll_events`.
 
+7. **One GB frame per VBlank, screen on or off.** The loop used to call
+   `gb_run_frame()` until the frame closed, and to wait for the VBlank only on
+   frames that closed. The game turns the LCD off (`ppu->lcdc = 0`) while it
+   swaps areas, `ppu_tick` returns early in that state, no VBlank is emulated
+   and `frame_done` never rises: the loop ran nine frames in a single call and
+   the device measured 58.0 fps with a 127 ms CPU stretch inside one
+   `gb_run_frame`, plus 176 ms of audio pushed to the ring at once (the room
+   with Nayru, log of 14/12/2026). The runtime now stops the emulated CPU at
+   the frame budget (`GBContext.frame_budget`, `frame_prazo`, checked in
+   `gb_tick`) and the loop calls `gb_platform_vsync()` on every turn, outside
+   `if (ctx->frame_done)`. The 91 MB generated `.c` does not change; only the
+   runtime and the loop that the recompiler emits.
+   The honest cost: a transition that runs with the LCD off now takes its
+   0.436 s of real Game Boy time (a 35,808 byte VRAM copy) with the last frame
+   frozen on screen. A real GBC blanks the screen there; this port keeps the
+   frozen frame, because the emulated PPU is off.
+
+8. **Audio latency.** Wave buffers went from 1024 frames x 2 to 512 x 3, and
+   the channel rate is trimmed at runtime (`audio_regula_anel`) to keep ~1024
+   frames in the ring. See the section below.
+
+## Audio: the ring, the rate and the measured latency
+
+The DSP plays at a fixed 32728.5 Hz and libctru 2.7.1 does not expose an output
+rate setting, so the port picks the channel rate (`ndspChnSetRate`) and the ring
+between the emulated APU and the DSP absorbs the difference. The APU produces
+548.66 frames per GB frame and the DSP consumes 548.625 at 32824 Hz: a 0.0064%
+error, about 46 frames per second, which drains a shallow ring and clicks in a
+couple of minutes of play. `audio_regula_anel` measures the ring every update and
+trims the rate by up to 0.5% (8 cents at the transient, a few thousandths in the
+steady state), and `perf:` prints the current `taxa` so the next device log shows
+what the DSP did with it.
+
+The latency numbers below come from the host probe (`C:\dev\repro\sonda.c`,
+simulated ring and DSP queue, 900 frames, frame budget 70224 cycles). They are
+simulated, not measured on the device:
+
+| wave buffers | ring target | mean latency | worst | starved buffers after boot |
+|---|---|---|---|---|
+| 1024 x 2, fixed rate (before) | 1024 | 47 ms | 47 ms | 41 |
+| 512 x 2 | 1024 | 36 ms | 36 ms | 89 |
+| 512 x 3 | 1024 | 33 ms | 36 ms | 0 |
+| 512 x 3 | 1536 | 39 ms | 48 ms | 0 |
+
+512 x 3 with a 1024 frame target is the setting in the code: 33 ms of latency
+against the 176 ms the device measured, no starvation after the boot, and 26 ms
+of queued audio, which is enough to cover the VBlank that the 13 ms log flush
+takes once every 30 s. 512 x 2 does not work: each turn of the loop pushes one
+buffer and the DSP consumes 548 frames per frame, so there is nothing left to
+cover a late VBlank.
+
 ## Boot log on the SD card
 
 On a `.cia` there is no terminal: `printf()` shows up nowhere. If the port

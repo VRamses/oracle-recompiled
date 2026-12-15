@@ -6,9 +6,10 @@
  * receber tambem a linha `perf:` a cada 600 quadros e a linha de sala a cada
  * troca de tela; nesse ritmo o custo entrou no quadro e virou queda de fps.
  * Agora o arquivo abre uma vez e fica aberto, com buffer do proprio stdio, e o
- * laco principal manda o buffer para o cartao uma vez por segundo
- * (boot_log_despeja). As primeiras BOOT_LOG_SEMPRE linhas vao na hora, para o
- * boot continuar provando o que faz mesmo se o port travar logo depois.
+ * laco principal manda o buffer para o cartao de 30 em 30 segundos
+ * (boot_log_despeja), que e o unico custo de cartao que sobra no meio do jogo.
+ * As primeiras BOOT_LOG_SEMPRE linhas vao na hora, para o boot continuar provando
+ * o que faz mesmo se o port travar logo depois.
  */
 #include "boot_log.h"
 
@@ -19,7 +20,12 @@
 #define BOOT_LOG_LINHAS_MAX 400   /* teto de linhas por sessao */
 #define BOOT_LOG_TEXTO_MAX  200   /* bytes por mensagem, com o terminador */
 #define BOOT_LOG_SEMPRE     40    /* primeiras linhas vao ao cartao na hora */
-#define BOOT_LOG_LOTE       16    /* e depois uma a cada tantas linhas */
+/* Depois do boot quem manda no cartao e o despejo periodico do laco principal
+ * (30 s, ver hud_tick). Este lote so existe para o caso de uma sessao longa sem
+ * despejo nenhum: 128 linhas dao uns 70 s no ritmo do port, entao na pratica ele
+ * nao dispara no meio do jogo. Com 16 linhas, como era, ele disparava a cada 9 s
+ * e cada despejo custa 6 a 16 ms, que derrubam um VBlank inteiro. */
+#define BOOT_LOG_LOTE       128   /* e depois uma a cada tantas linhas */
 
 static char              g_caminho[192] = "";
 static boot_log_clock_fn g_relogio      = NULL;

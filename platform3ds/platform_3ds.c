@@ -90,15 +90,24 @@ static void build_lut(void)
  * ~= 32824 amostras por segundo real. O canal do ndsp consome na taxa passada
  * ao ndspChnSetRate: com 32768 ele consome menos do que se produz, o anel
  * enche ~56 amostras/s (1,7 ms/s) e o som vai ficando cada vez mais atrasado
- * em relacao ao video (dessincronizado). SR_CANAL casa producao com consumo e
- * zera essa deriva. */
+ * em relacao ao video (dessincronizado). SR_CANAL e a taxa que casa producao
+ * com consumo no calculo, e o regulador do anel (audio_regula_anel) ajeita o
+ * resto: no aparelho o anel ainda perdia ~46 amostras por segundo com a taxa
+ * fixa, e com o anel raso isso vira corte de som. */
 
 #define SR          32768                 /* taxa de geracao do APU (emulado) */
 #define SR_CANAL    32824.0f              /* taxa entregue ao canal do ndsp */
 #define AOS         4                     /* sobreamostragem interna = 131072 Hz */
 #define ARING       8192                  /* stereo frames */
-#define AWBUF_FR    1024                  /* frames per wave buffer */
-#define AWBUF_N     2
+/* 512 x 3, e nao 1024 x 2. Medido na sonda de host (audio simulado, 900 a 1200
+ * quadros, teto de 70224 ciclos): com 1024 x 2 a fila do DSP fica em 1040
+ * amostras (32 ms) e o anel em 514 (16 ms), latencia media 47 ms; com 512 x 3
+ * a fila fica em 839 (26 ms), o anel em 257 (8 ms) e a latencia cai para 33 ms
+ * sem nenhum corte depois do boot. 512 x 2 nao serve: a fila esvazia (60
+ * cortes em 900 quadros) porque cada volta do laco so consegue empurrar um
+ * buffer e o DSP consome 548 amostras por quadro. */
+#define AWBUF_FR    512                   /* frames per wave buffer */
+#define AWBUF_N     3
 
 static int          g_audio_ok = 0;
 static int          g_aos_on   = 1;       /* filtro de qualidade ligado (botao Y) */
@@ -173,9 +182,12 @@ static void audio_init(void)
 }
 
 /* Move ready samples from the ring into any free wave buffer. */
+static void audio_regula_anel(void);
+
 static void audio_update(void)
 {
     if (!g_audio_ok) return;
+    audio_regula_anel();
     for (int i = 0; i < AWBUF_N; ++i) {
         if (g_wbuf[i].status != NDSP_WBUF_DONE && g_wbuf[i].status != NDSP_WBUF_FREE)
             continue;
@@ -216,6 +228,53 @@ static void xb_on_audio_sample(GBContext* ctx, int16_t left, int16_t right)
 static int audio_anel_nivel(void)
 {
     return (g_aw - g_ar) & (ARING - 1);
+}
+
+/* Regulador do anel.
+ *
+ * A producao do APU e o consumo do canal do DSP nunca casam no ultimo
+ * decimal: o APU entrega 70224/128 = 548,625 amostras por quadro e o canal
+ * consome taxa_do_canal / 59,826 por vblank. Medido no aparelho, o anel perdia
+ * ~46 amostras por segundo (1,4 ms/s) com a taxa fixa em 32824 Hz. Com o anel
+ * raso (que o teto de ciclos agora permite), essa sobra vira corte de som a
+ * cada poucos minutos; com o anel fundo vira o atraso que o Ramses ouviu.
+ * A saida e mexer na taxa do canal: +-0,5% no maximo (8 cents, so em
+ * transiente) e milesimos de por cento no regime, o suficiente para segurar o
+ * anel no alvo. A taxa so muda quando o valor muda de 1 Hz para cima, para nao
+ * ficar cutucando o DSP a cada vblank. */
+#define ANEL_ALVO     1024      /* amostras: 31 ms de folga entre producao e saida */
+#define ANEL_ERRO_MAX 3000      /* erro que ja pede a correcao maxima */
+#define ANEL_TAXA_MAX 0.005f    /* 0,5% = 8 cents */
+
+static float g_taxa_atual = SR_CANAL;
+
+static void audio_regula_anel(void)
+{
+    int erro = audio_anel_nivel() - ANEL_ALVO;
+    if (erro >  ANEL_ERRO_MAX) erro =  ANEL_ERRO_MAX;
+    if (erro < -ANEL_ERRO_MAX) erro = -ANEL_ERRO_MAX;
+    const float taxa = SR_CANAL * (1.0f + ANEL_TAXA_MAX * (float)erro / (float)ANEL_ERRO_MAX);
+    float dif = taxa - g_taxa_atual;
+    if (dif < 0) dif = -dif;
+    if (dif >= 1.0f) {
+        g_taxa_atual = taxa;
+        ndspChnSetRate(0, taxa);
+    }
+}
+
+/* Amostras ja entregues ao DSP e ainda nao tocadas: os wave buffers na fila do
+ * canal. Esta libctru nao expoe quanto do buffer que esta tocando ja saiu, entao a
+ * conta pega o buffer inteiro e o numero sai por cima (teto, nao media). Somado ao
+ * anel, e o atraso de audio do port: anel + fila do DSP + o proprio DSP. */
+static int audio_no_dsp(void)
+{
+    int total = 0;
+    for (int i = 0; i < AWBUF_N; ++i) {
+        const uint8_t st = g_wbuf[i].status;
+        if (st == NDSP_WBUF_QUEUED || st == NDSP_WBUF_PLAYING)
+            total += (int)g_wbuf[i].nsamples;
+    }
+    return total;
 }
 
 /* --- Tom sintetico: teste de som sem ROM -------------------------------
@@ -802,7 +861,6 @@ void gb_platform_render_frame(const uint32_t* framebuffer)
                 boot_log("video: gfxGetFramebuffer voltou NULL na thread");
             }
             g_f_desenho += agora_tique() - t_audio;
-            ++g_f_quadros;
             return;
         }
 
@@ -814,7 +872,6 @@ void gb_platform_render_frame(const uint32_t* framebuffer)
         const uint64_t t_fim = agora_tique();
         g_f_desenho += t_fim - t_audio;
         g_ultimo_fim_render = t_fim;
-        ++g_f_quadros;
         ++g_frame_count;
         hud_tick();
         return;
@@ -828,7 +885,6 @@ void gb_platform_render_frame(const uint32_t* framebuffer)
         static int avisou = 0;
         if (!avisou) { avisou = 1; boot_log("video: gfxGetFramebuffer voltou NULL"); }
         g_f_desenho += agora_tique() - t_audio;
-        ++g_f_quadros;
         return;
     }
 
@@ -861,7 +917,6 @@ void gb_platform_render_frame(const uint32_t* framebuffer)
     const uint64_t t_fim = agora_tique();
     g_f_desenho += t_fim - t_audio;
     g_ultimo_fim_render = t_fim;
-    ++g_f_quadros;
 
     ++g_frame_count;
     hud_tick();
@@ -1379,13 +1434,14 @@ static void hud_tick(void)
         g_fps = (int)g_fps_frames;
         g_fps_frames = 0;
         g_fps_last_ms = now;
-        /* O log vai para o cartao SD a cada 5 s, e nao a cada 1 s. Medido no New
-         * 2DS em 1.0.13: o despejo custa 2,2 a 2,5 ms de media e chegou a 15,9 ms
-         * no pior caso, dentro do quadro, uma vez por segundo. Era o unico acesso
-         * ao cartao periodico que sobrava no meio do jogo, e 15,9 ms estoura o
-         * orcamento de 16,7 ms sozinho. Cinco segundos continuam deixando o log a
-         * poucas linhas do que aconteceu, e o custo cai a um quinto. */
-        if (now - g_log_despejo_ms >= 5000) {
+        /* O log vai para o cartao SD a cada 30 s. Medido no New 2DS: o despejo
+         * custa 6,1 a 16,1 ms dentro do quadro (log de 14/12/2026, linha `sd:
+         * despejo`), e como o quadro inteiro ja gasta ~13 ms, esses 6 a 16 ms
+         * derrubam um VBlank: era um engasgo de 33 ms a cada 5 s. Trinta segundos
+         * deixam o custo em um engasgo a cada 30 s, e o log continua inteiro
+         * porque o despejo final, no shutdown, grava tudo. Comecou em 1 s (1.0.13)
+         * e passou a 5 s em 1.0.15 pelo mesmo motivo. */
+        if (now - g_log_despejo_ms >= 30000) {
             g_log_despejo_ms = now;
 #if defined(GBRT_PPU_TIME) && !defined(GBRT_PROFILE)
             sd_mede_despejo();
@@ -1747,6 +1803,15 @@ void gb_platform_register_context(GBContext* ctx)
     cbs.save_battery_ram = xb_save_battery_ram;
     gb_set_platform_callbacks(ctx, &cbs);
 
+    /* Teto de ciclos por chamada de gb_run_frame: um quadro do GBC (70224
+     * ciclos). O jogo desliga o LCD na abertura e nas trocas de sala, e com o
+     * LCD desligado o PPU nao levanta frame_done: sem teto a chamada emendava
+     * 12 quadros (1,83 milhao de ciclos) numa tacada, o que dava 150 ms de
+     * engasgo e despejava uns 200 ms de som de uma vez no anel do audio. Com o
+     * teto, e com o laco do main esperando um VBlank por chamada, o port passa a
+     * andar um quadro por VBlank com o LCD ligado ou desligado. */
+    if (ctx) ctx->frame_budget = 70224u;
+
     /* Sem filtro era o comportamento antigo; aqui a sintese roda 4x acima da
      * taxa do DSP e um FIR corta em 15 kHz antes de decimar para 32730 Hz. */
     if (ctx && ctx->apu && gb_audio_configure(ctx->apu, SR, g_aos_on ? AOS : 1)) {
@@ -1934,10 +1999,12 @@ static void perf_marco(void)
     if (dt > 0) {
         /* fps em decimos, com inteiro: n quadros em dt ms => n * 10000 / dt */
         const unsigned fps10 = (unsigned)(((uint64_t)n * 10000ull) / dt);
-        boot_log("perf: %u quadros em %u ms, %u.%u fps, drop %u, anel %d amostras (%u ms de som parado)",
+        boot_log("perf: %u quadros em %u ms, %u.%u fps, drop %u, anel %d amostras (%u ms de som parado), fila do dsp %d (%u ms), taxa %.0f Hz",
                  n, (unsigned)dt, fps10 / 10, fps10 % 10,
                  g_audio_ok ? (unsigned)ndspGetDroppedFrames() : 0u,
-                 audio_anel_nivel(), (unsigned)(audio_anel_nivel() * 1000 / SR));
+                 audio_anel_nivel(), (unsigned)(audio_anel_nivel() * 1000 / SR),
+                 audio_no_dsp(), (unsigned)(audio_no_dsp() * 1000 / SR),
+                 (double)g_taxa_atual);
         /* Em que cena o bloco foi fechado. Sem isso o `perf:` de 37 fps nao
          * diz nada: o mesmo port faz 59 numa sala e 37 na cena de abertura, e a
          * diferenca entre os dois blocos tem de aparecer no log, nao na
@@ -1950,7 +2017,9 @@ static void perf_marco(void)
         }
     }
     /* Media por fase do quadro, em microssegundos. A soma dos quatro trechos e
-     * o tempo de um quadro. Depois a mesma divisao dentro de gb_run_frame. */
+     * o tempo de um quadro. O divisor e a contagem de voltas do laco (feita em
+     * gb_platform_vsync), nao a de quadros desenhados: com o LCD desligado o jogo
+     * passa voltas sem fechar quadro, e elas contam no `cpu` do mesmo jeito. */
     if (g_f_quadros > 0) {
         const unsigned q = (unsigned)g_f_quadros;
         boot_log("fases: cpu %u us, audio %u us, desenho %u us, swap %u us, espera %u us",
@@ -2077,8 +2146,16 @@ static void perf_marco(void)
 void gb_platform_vsync(void)
 {
     const uint64_t t_antes = agora_tique();
-    if (g_ultimo_fim_render)
+    /* O laco do main chama isto em toda volta, com o quadro fechado ou nao (com
+     * o LCD desligado o jogo nao fecha quadro). Entao a contagem de quadros das
+     * medias de `fases:` e a contagem de voltas do laco, feita aqui, e o `resto`
+     * so e somado nas voltas que desenharam: quando nao desenhou,
+     * g_ultimo_fim_render esta zerado e o tempo ja foi contado no `cpu`. */
+    ++g_f_quadros;
+    if (g_ultimo_fim_render) {
         g_f_resto += t_antes - g_ultimo_fim_render;
+        g_ultimo_fim_render = 0;
+    }
     audio_update();
 
     uint64_t t_fase = agora_tique();
