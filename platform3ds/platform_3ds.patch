@@ -1,5 +1,5 @@
 diff --git a/runtime/src/platform_3ds.c b/runtime/src/platform_3ds.c
-index 9d2157a..8c455b1 100644
+index 9d2157a..6ed33fe 100644
 --- a/runtime/src/platform_3ds.c
 +++ b/runtime/src/platform_3ds.c
 @@ -1,15 +1,15 @@
@@ -49,7 +49,7 @@ index 9d2157a..8c455b1 100644
  
  /* --- Joypad globals required by the contract --------------------------- */
  uint8_t g_joypad_buttons = 0xFF;  /* active low: Start, Select, B, A */
-@@ -35,44 +48,126 @@ uint8_t g_joypad_dpad    = 0xFF;  /* active low: Down, Up, Left, Right */
+@@ -35,52 +48,146 @@ uint8_t g_joypad_dpad    = 0xFF;  /* active low: Down, Up, Left, Right */
  #define TOP_W 400
  #define TOP_H 240
  
@@ -100,16 +100,27 @@ index 9d2157a..8c455b1 100644
 + * ~= 32824 amostras por segundo real. O canal do ndsp consome na taxa passada
 + * ao ndspChnSetRate: com 32768 ele consome menos do que se produz, o anel
 + * enche ~56 amostras/s (1,7 ms/s) e o som vai ficando cada vez mais atrasado
-+ * em relacao ao video (dessincronizado). SR_CANAL casa producao com consumo e
-+ * zera essa deriva. */
++ * em relacao ao video (dessincronizado). SR_CANAL e a taxa que casa producao
++ * com consumo no calculo, e o regulador do anel (audio_regula_anel) ajeita o
++ * resto: no aparelho o anel ainda perdia ~46 amostras por segundo com a taxa
++ * fixa, e com o anel raso isso vira corte de som. */
  
 -#define SR          44100
 +#define SR          32768                 /* taxa de geracao do APU (emulado) */
 +#define SR_CANAL    32824.0f              /* taxa entregue ao canal do ndsp */
 +#define AOS         4                     /* sobreamostragem interna = 131072 Hz */
  #define ARING       8192                  /* stereo frames */
- #define AWBUF_FR    1024                  /* frames per wave buffer */
- #define AWBUF_N     2
+-#define AWBUF_FR    1024                  /* frames per wave buffer */
+-#define AWBUF_N     2
++/* 512 x 3, e nao 1024 x 2. Medido na sonda de host (audio simulado, 900 a 1200
++ * quadros, teto de 70224 ciclos): com 1024 x 2 a fila do DSP fica em 1040
++ * amostras (32 ms) e o anel em 514 (16 ms), latencia media 47 ms; com 512 x 3
++ * a fila fica em 839 (26 ms), o anel em 257 (8 ms) e a latencia cai para 33 ms
++ * sem nenhum corte depois do boot. 512 x 2 nao serve: a fila esvazia (60
++ * cortes em 900 quadros) porque cada volta do laco so consegue empurrar um
++ * buffer e o DSP consome 548 amostras por quadro. */
++#define AWBUF_FR    512                   /* frames per wave buffer */
++#define AWBUF_N     3
  
  static int          g_audio_ok = 0;
 +static int          g_aos_on   = 1;       /* filtro de qualidade ligado (botao Y) */
@@ -191,7 +202,18 @@ index 9d2157a..8c455b1 100644
      }
      g_audio_ok = 1;
  }
-@@ -97,6 +192,10 @@ static void audio_update(void)
+ 
+ /* Move ready samples from the ring into any free wave buffer. */
++static void audio_regula_anel(void);
++
+ static void audio_update(void)
+ {
+     if (!g_audio_ok) return;
++    audio_regula_anel();
+     for (int i = 0; i < AWBUF_N; ++i) {
+         if (g_wbuf[i].status != NDSP_WBUF_DONE && g_wbuf[i].status != NDSP_WBUF_FREE)
+             continue;
+@@ -97,6 +204,10 @@ static void audio_update(void)
          DSP_FlushDataCache(g_wbuf_mem[i], AWBUF_FR * 2 * sizeof(int16_t));
          g_wbuf[i].nsamples = AWBUF_FR;
          ndspChnWaveBufAdd(0, &g_wbuf[i]);
@@ -202,7 +224,7 @@ index 9d2157a..8c455b1 100644
      }
  }
  
-@@ -104,115 +203,1537 @@ static void xb_on_audio_sample(GBContext* ctx, int16_t left, int16_t right)
+@@ -104,115 +215,1572 @@ static void xb_on_audio_sample(GBContext* ctx, int16_t left, int16_t right)
  {
      (void)ctx;
      int nw = (g_aw + 1) & (ARING - 1);
@@ -223,6 +245,53 @@ index 9d2157a..8c455b1 100644
 +    return (g_aw - g_ar) & (ARING - 1);
 +}
 +
++/* Regulador do anel.
++ *
++ * A producao do APU e o consumo do canal do DSP nunca casam no ultimo
++ * decimal: o APU entrega 70224/128 = 548,625 amostras por quadro e o canal
++ * consome taxa_do_canal / 59,826 por vblank. Medido no aparelho, o anel perdia
++ * ~46 amostras por segundo (1,4 ms/s) com a taxa fixa em 32824 Hz. Com o anel
++ * raso (que o teto de ciclos agora permite), essa sobra vira corte de som a
++ * cada poucos minutos; com o anel fundo vira o atraso que o Ramses ouviu.
++ * A saida e mexer na taxa do canal: +-0,5% no maximo (8 cents, so em
++ * transiente) e milesimos de por cento no regime, o suficiente para segurar o
++ * anel no alvo. A taxa so muda quando o valor muda de 1 Hz para cima, para nao
++ * ficar cutucando o DSP a cada vblank. */
++#define ANEL_ALVO     1024      /* amostras: 31 ms de folga entre producao e saida */
++#define ANEL_ERRO_MAX 3000      /* erro que ja pede a correcao maxima */
++#define ANEL_TAXA_MAX 0.005f    /* 0,5% = 8 cents */
++
++static float g_taxa_atual = SR_CANAL;
++
++static void audio_regula_anel(void)
++{
++    int erro = audio_anel_nivel() - ANEL_ALVO;
++    if (erro >  ANEL_ERRO_MAX) erro =  ANEL_ERRO_MAX;
++    if (erro < -ANEL_ERRO_MAX) erro = -ANEL_ERRO_MAX;
++    const float taxa = SR_CANAL * (1.0f + ANEL_TAXA_MAX * (float)erro / (float)ANEL_ERRO_MAX);
++    float dif = taxa - g_taxa_atual;
++    if (dif < 0) dif = -dif;
++    if (dif >= 1.0f) {
++        g_taxa_atual = taxa;
++        ndspChnSetRate(0, taxa);
++    }
++}
++
++/* Amostras ja entregues ao DSP e ainda nao tocadas: os wave buffers na fila do
++ * canal. Esta libctru nao expoe quanto do buffer que esta tocando ja saiu, entao a
++ * conta pega o buffer inteiro e o numero sai por cima (teto, nao media). Somado ao
++ * anel, e o atraso de audio do port: anel + fila do DSP + o proprio DSP. */
++static int audio_no_dsp(void)
++{
++    int total = 0;
++    for (int i = 0; i < AWBUF_N; ++i) {
++        const uint8_t st = g_wbuf[i].status;
++        if (st == NDSP_WBUF_QUEUED || st == NDSP_WBUF_PLAYING)
++            total += (int)g_wbuf[i].nsamples;
++    }
++    return total;
++}
++
 +/* --- Tom sintetico: teste de som sem ROM -------------------------------
 + * Com g_tom_modo != 0 o backend ignora a APU do jogo e enche o mesmo anel com
 + * uma senoide gerada aqui. Serve para provar no aparelho, sem ROM nenhuma, que
@@ -236,8 +305,7 @@ index 9d2157a..8c455b1 100644
 +static uint64_t g_tom_inicio   = 0;
 +static unsigned long long g_tom_geradas = 0;
 +static uint32_t g_tom_fase     = 0;
- 
--#define SAVE_DIR "sdmc:/3ds/linksawakening"
++
 +/* Seno de 64 pontos, amplitude 8192 = 1/4 do fundo de escala. */
 +static const int16_t g_seno[64] = {
 +         0,    803,   1598,   2378,   3135,   3862,   4551,   5197,
@@ -249,22 +317,17 @@ index 9d2157a..8c455b1 100644
 +     -8192,  -8153,  -8035,  -7839,  -7568,  -7225,  -6811,  -6333,
 +     -5793,  -5197,  -4551,  -3862,  -3135,  -2378,  -1598,   -803,
 +};
- 
--static void save_path(char* out, size_t n, const char* rom, const char* suffix)
++
 +/* modo: 0 desliga, 1 ambos 440, 2 so esquerda, 3 so direita, 4 ambos 1000,
 + * 5 varredura de um lado para o outro a cada segundo, 6 silencio. */
 +void gb_platform_tom(int modo)
- {
--    const char* base = rom ? rom : "rom";
--    for (const char* p = base; *p; ++p)
--        if (*p == '/' || *p == '\\') base = p + 1;
--    snprintf(out, n, "%s/%s%s", SAVE_DIR, base, suffix);
++{
 +    g_tom_modo = modo;
 +    g_tom_fase = 0;
 +    g_tom_inicio = 0;
 +    g_tom_geradas = 0;
- }
- 
++}
++
 +int gb_platform_audio_ok(void) { return g_audio_ok; }
 +
 +unsigned gb_platform_audio_dropped(void)
@@ -311,21 +374,27 @@ index 9d2157a..8c455b1 100644
 +
 +static char g_save_dir[192] = "sdmc:/3ds/oracle";
 +static sram_t g_sram;                      /* ~66 KB em .bss */
-+
+ 
+-#define SAVE_DIR "sdmc:/3ds/linksawakening"
 +void gb_platform_set_save_dir(const char* path)
 +{
 +    if (!path || !*path) return;
 +    snprintf(g_save_dir, sizeof(g_save_dir), "%s", path);
 +}
-+
+ 
+-static void save_path(char* out, size_t n, const char* rom, const char* suffix)
 +/* Recado curto no rodape do HUD: e a prova visivel no aparelho de que o save
 + * foi lido ou gravado, sem precisar de terminal. */
 +static void sram_recado(const char* texto)
-+{
+ {
+-    const char* base = rom ? rom : "rom";
+-    for (const char* p = base; *p; ++p)
+-        if (*p == '/' || *p == '\\') base = p + 1;
+-    snprintf(out, n, "%s/%s%s", SAVE_DIR, base, suffix);
 +    snprintf(g_status_text, sizeof(g_status_text), "%s", texto);
 +    g_status_until_ms = osGetTime() + 3000;
-+}
-+
+ }
+ 
 +/* Os callbacks do runtime existem para o gb_context_destroy() gravar a RAM na
 + * saida. O caminho do arquivo vem do g_sram, que ja foi montado com o nome
 + * fixo do jogo, e nao do titulo do cabecalho (que tem byte invalido). */
@@ -448,11 +517,11 @@ index 9d2157a..8c455b1 100644
 +}
 +
 +#if defined(GBRT_PPU_TIME) && !defined(GBRT_PROFILE)
-+/* O cartao SD dentro do quadro. O log despeja uma vez por segundo e o save grava
-+ * quando a RAM do jogo sossega; os dois rodam no hud_tick, ou seja, dentro do
-+ * quadro. No aparelho um open/write/close no SD custa milissegundos, e o log do
-+ * bloco nao mostra isso: some na media. Aqui cada ida ao cartao e cronometrada,
-+ * para o quadro lento ter culpado com nome. */
++/* O cartao SD dentro do quadro. O save grava quando a RAM do jogo sossega, e o
++ * log so vai ao cartao no L+R (e no shutdown); os dois rodam no hud_tick, ou
++ * seja, dentro do quadro. No aparelho um open/write/close no SD custa
++ * milissegundos, e o log do bloco nao mostra isso: some na media. Aqui cada ida
++ * ao cartao e cronometrada, para o quadro lento ter culpado com nome. */
 +static unsigned g_sd_despejo_n, g_sd_despejo_pior, g_sd_despejo_ultimo, g_sd_despejo_soma;
 +static unsigned g_sd_save_n, g_sd_save_pior, g_sd_save_ultimo, g_sd_save_soma;
 +
@@ -482,11 +551,7 @@ index 9d2157a..8c455b1 100644
 +}
 +
 +static void sd_zera(void)
- {
--    int idx = (x * TOP_H + (TOP_H - 1 - y)) * 3;
--    fb[idx + 0] = b;
--    fb[idx + 1] = g;
--    fb[idx + 2] = r;
++{
 +    g_sd_despejo_n = g_sd_despejo_pior = g_sd_despejo_ultimo = g_sd_despejo_soma = 0;
 +    g_sd_save_n = g_sd_save_pior = g_sd_save_ultimo = g_sd_save_soma = 0;
 +}
@@ -708,7 +773,11 @@ index 9d2157a..8c455b1 100644
 +static uint64_t          g_hud_ticks;               /* desenho na thread, p/ log */
 +
 +static void blit_worker(void* arg)
-+{
+ {
+-    int idx = (x * TOP_H + (TOP_H - 1 - y)) * 3;
+-    fb[idx + 0] = b;
+-    fb[idx + 1] = g;
+-    fb[idx + 2] = r;
 +    (void)arg;
 +
 +    while (!g_blit_sair) {
@@ -830,9 +899,6 @@ index 9d2157a..8c455b1 100644
 +        LightEvent_Clear(&g_blit_pronto);
 +        const uint64_t t_liberou = agora_tique();
 +        g_f_espera_blit += t_liberou - t_espera;
-+
-+        gfxFlushBuffers();
-+        gfxScreenSwapBuffers(GFX_TOP, true);
  
 -    for (int gy = 0; gy < GB_H; ++gy) {
 -        for (int gx = 0; gx < GB_W; ++gx) {
@@ -841,6 +907,9 @@ index 9d2157a..8c455b1 100644
 -            uint8_t g = (p >>  8) & 0xFF;
 -            uint8_t b = (p      ) & 0xFF;
 -            fb_plot(fb, g_off_x + gx, g_off_y + gy, r, g, b);
++        gfxFlushBuffers();
++        gfxScreenSwapBuffers(GFX_TOP, true);
++
 +        uint8_t* fb_thread = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
 +        if (!fb_thread) {
 +            static int avisou_thread = 0;
@@ -849,7 +918,6 @@ index 9d2157a..8c455b1 100644
 +                boot_log("video: gfxGetFramebuffer voltou NULL na thread");
 +            }
 +            g_f_desenho += agora_tique() - t_audio;
-+            ++g_f_quadros;
 +            return;
          }
 +
@@ -861,13 +929,12 @@ index 9d2157a..8c455b1 100644
 +        const uint64_t t_fim = agora_tique();
 +        g_f_desenho += t_fim - t_audio;
 +        g_ultimo_fim_render = t_fim;
-+        ++g_f_quadros;
 +        ++g_frame_count;
 +        hud_tick();
 +        return;
-     }
++    }
 +#endif
- 
++
 +    uint8_t* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
 +    if (!fb) {
 +        /* Sem framebuffer a tela de cima fica preta: registra uma vez para nao
@@ -875,7 +942,6 @@ index 9d2157a..8c455b1 100644
 +        static int avisou = 0;
 +        if (!avisou) { avisou = 1; boot_log("video: gfxGetFramebuffer voltou NULL"); }
 +        g_f_desenho += agora_tique() - t_audio;
-+        ++g_f_quadros;
 +        return;
 +    }
 +
@@ -898,8 +964,8 @@ index 9d2157a..8c455b1 100644
 +    if (g_painel_restam > 0) {
 +        painel_grava(fb);
 +        g_painel_restam--;
-+    }
-+
+     }
+ 
 +    uint64_t t_fase = agora_tique();
      gfxFlushBuffers();
      gfxScreenSwapBuffers(GFX_TOP, true);
@@ -908,7 +974,6 @@ index 9d2157a..8c455b1 100644
 +    const uint64_t t_fim = agora_tique();
 +    g_f_desenho += t_fim - t_audio;
 +    g_ultimo_fim_render = t_fim;
-+    ++g_f_quadros;
 +
 +    ++g_frame_count;
 +    hud_tick();
@@ -928,7 +993,6 @@ index 9d2157a..8c455b1 100644
 +static uint16_t g_hud_px[BOT_W * BOT_H];   /* 153.600 B em .bss */
 +static unsigned g_fps_frames  = 0;
 +static uint64_t g_fps_last_ms = 0;
-+static uint64_t g_log_despejo_ms = 0;   /* ultimo despejo do log no cartao */
 +static uint64_t g_hud_last_ms = 0;
 +static int      g_fps = 0;
 +/* 1 = o HUD do jogo desenha a tela de baixo (normal). 0 = nao desenha, e quem
@@ -1426,20 +1490,13 @@ index 9d2157a..8c455b1 100644
 +        g_fps = (int)g_fps_frames;
 +        g_fps_frames = 0;
 +        g_fps_last_ms = now;
-+        /* O log vai para o cartao SD a cada 5 s, e nao a cada 1 s. Medido no New
-+         * 2DS em 1.0.13: o despejo custa 2,2 a 2,5 ms de media e chegou a 15,9 ms
-+         * no pior caso, dentro do quadro, uma vez por segundo. Era o unico acesso
-+         * ao cartao periodico que sobrava no meio do jogo, e 15,9 ms estoura o
-+         * orcamento de 16,7 ms sozinho. Cinco segundos continuam deixando o log a
-+         * poucas linhas do que aconteceu, e o custo cai a um quinto. */
-+        if (now - g_log_despejo_ms >= 5000) {
-+            g_log_despejo_ms = now;
-+#if defined(GBRT_PPU_TIME) && !defined(GBRT_PROFILE)
-+            sd_mede_despejo();
-+#else
-+            boot_log_despeja();
-+#endif
-+        }
++        /* Nada de escrever o log no cartao aqui. Medido no New 2DS: um despejo
++         * custa 6,1 a 16,1 ms dentro do quadro (log de 14/12/2026, linha `sd:
++         * despejo`), o quadro inteiro ja gasta ~13 ms, entao o despejo derruba
++         * um VBlank (engasgo de 33 ms). De 5 em 5 s era um engasgo a cada 5 s;
++         * de 30 em 30 s ainda tirava um VBlank a cada 30 s e, com a fila de
++         * 512x3 (26 ms), esvaziava o DSP e cortava o som. A gravacao agora e no
++         * shutdown ou no L+R (ver boot_log.c). */
 +    }
 +
 +    /* Primeiros 10 s: a tela de baixo e do log de boot, nao do menu de abas. */
@@ -1788,10 +1845,19 @@ index 9d2157a..8c455b1 100644
      g_ctx = NULL;
  }
  
-@@ -225,6 +1746,52 @@ void gb_platform_register_context(GBContext* ctx)
+@@ -225,6 +1793,61 @@ void gb_platform_register_context(GBContext* ctx)
      cbs.load_battery_ram = xb_load_battery_ram;
      cbs.save_battery_ram = xb_save_battery_ram;
      gb_set_platform_callbacks(ctx, &cbs);
++
++    /* Teto de ciclos por chamada de gb_run_frame: um quadro do GBC (70224
++     * ciclos). O jogo desliga o LCD na abertura e nas trocas de sala, e com o
++     * LCD desligado o PPU nao levanta frame_done: sem teto a chamada emendava
++     * 12 quadros (1,83 milhao de ciclos) numa tacada, o que dava 150 ms de
++     * engasgo e despejava uns 200 ms de som de uma vez no anel do audio. Com o
++     * teto, e com o laco do main esperando um VBlank por chamada, o port passa a
++     * andar um quadro por VBlank com o LCD ligado ou desligado. */
++    if (ctx) ctx->frame_budget = 70224u;
 +
 +    /* Sem filtro era o comportamento antigo; aqui a sintese roda 4x acima da
 +     * taxa do DSP e um FIR corta em 15 kHz antes de decimar para 32730 Hz. */
@@ -1841,7 +1907,7 @@ index 9d2157a..8c455b1 100644
  }
  
  /* --- Input -------------------------------------------------------------- */
-@@ -232,14 +1799,99 @@ void gb_platform_register_context(GBContext* ctx)
+@@ -232,14 +1855,108 @@ void gb_platform_register_context(GBContext* ctx)
  bool gb_platform_poll_events(GBContext* ctx)
  {
      (void)ctx;
@@ -1899,13 +1965,22 @@ index 9d2157a..8c455b1 100644
 +
 +    /* Diagnostico de artefato de tela: L+R segurados juntos gravam 12 quadros em
 +     * sdmc:/gbrt-dump/ (ver o comentario do topo do ppu.c). A trava solta a
-+     * gravacao quando as duas teclas sobem, entao da para repetir a vontade. */
++     * gravacao quando as duas teclas sobem, entao da para repetir a vontade.
++     * O mesmo L+R manda o log para o cartao: durante o jogo o log so vive na
++     * RAM, e esta e a tecla para guardar o que ja aconteceu (o shutdown tambem
++     * grava). O custo de cartao aqui (6 a 16 ms, um VBlank) e escolha de quem
++     * apertou, e nao de um relogio. */
 +    if ((k & (KEY_L | KEY_R)) == (KEY_L | KEY_R)) {
 +        if (!g_dump_pediu) {
 +            g_dump_pediu = 1;
 +            gbrt_dump_pedido = 12;
 +            g_painel_restam = 12;
-+            boot_log("despejo: gravando 12 quadros");
++            boot_log("despejo: gravando 12 quadros e o log");
++#if defined(GBRT_PPU_TIME) && !defined(GBRT_PROFILE)
++            sd_mede_despejo();
++#else
++            boot_log_despeja();
++#endif
 +        }
 +    } else {
 +        g_dump_pediu = 0;
@@ -1943,7 +2018,7 @@ index 9d2157a..8c455b1 100644
      if (k & (KEY_DUP    | KEY_CPAD_UP))    dpad &= ~0x04;
      if (k & (KEY_DDOWN  | KEY_CPAD_DOWN))  dpad &= ~0x08;
      if (k & (KEY_DLEFT  | KEY_CPAD_LEFT))  dpad &= ~0x02;
-@@ -261,20 +1913,204 @@ uint8_t gb_platform_get_joypad(void)
+@@ -261,20 +1978,216 @@ uint8_t gb_platform_get_joypad(void)
      return g_joypad_buttons & g_joypad_dpad;
  }
  
@@ -1968,10 +2043,12 @@ index 9d2157a..8c455b1 100644
 +    if (dt > 0) {
 +        /* fps em decimos, com inteiro: n quadros em dt ms => n * 10000 / dt */
 +        const unsigned fps10 = (unsigned)(((uint64_t)n * 10000ull) / dt);
-+        boot_log("perf: %u quadros em %u ms, %u.%u fps, drop %u, anel %d amostras (%u ms de som parado)",
++        boot_log("perf: %u quadros em %u ms, %u.%u fps, drop %u, anel %d amostras (%u ms de som parado), fila do dsp %d (%u ms), taxa %.0f Hz",
 +                 n, (unsigned)dt, fps10 / 10, fps10 % 10,
 +                 g_audio_ok ? (unsigned)ndspGetDroppedFrames() : 0u,
-+                 audio_anel_nivel(), (unsigned)(audio_anel_nivel() * 1000 / SR));
++                 audio_anel_nivel(), (unsigned)(audio_anel_nivel() * 1000 / SR),
++                 audio_no_dsp(), (unsigned)(audio_no_dsp() * 1000 / SR),
++                 (double)g_taxa_atual);
 +        /* Em que cena o bloco foi fechado. Sem isso o `perf:` de 37 fps nao
 +         * diz nada: o mesmo port faz 59 numa sala e 37 na cena de abertura, e a
 +         * diferenca entre os dois blocos tem de aparecer no log, nao na
@@ -1984,7 +2061,9 @@ index 9d2157a..8c455b1 100644
 +        }
 +    }
 +    /* Media por fase do quadro, em microssegundos. A soma dos quatro trechos e
-+     * o tempo de um quadro. Depois a mesma divisao dentro de gb_run_frame. */
++     * o tempo de um quadro. O divisor e a contagem de voltas do laco (feita em
++     * gb_platform_vsync), nao a de quadros desenhados: com o LCD desligado o jogo
++     * passa voltas sem fechar quadro, e elas contam no `cpu` do mesmo jeito. */
 +    if (g_f_quadros > 0) {
 +        const unsigned q = (unsigned)g_f_quadros;
 +        boot_log("fases: cpu %u us, audio %u us, desenho %u us, swap %u us, espera %u us",
@@ -2111,8 +2190,16 @@ index 9d2157a..8c455b1 100644
  void gb_platform_vsync(void)
  {
 +    const uint64_t t_antes = agora_tique();
-+    if (g_ultimo_fim_render)
++    /* O laco do main chama isto em toda volta, com o quadro fechado ou nao (com
++     * o LCD desligado o jogo nao fecha quadro). Entao a contagem de quadros das
++     * medias de `fases:` e a contagem de voltas do laco, feita aqui, e o `resto`
++     * so e somado nas voltas que desenharam: quando nao desenhou,
++     * g_ultimo_fim_render esta zerado e o tempo ja foi contado no `cpu`. */
++    ++g_f_quadros;
++    if (g_ultimo_fim_render) {
 +        g_f_resto += t_antes - g_ultimo_fim_render;
++        g_ultimo_fim_render = 0;
++    }
      audio_update();
 +
 +    uint64_t t_fase = agora_tique();
@@ -2150,7 +2237,7 @@ index 9d2157a..8c455b1 100644
  #define SS_WRAM 0x8000
  #define SS_VRAM 0x4000
  #define SS_OAM  0xA0
-@@ -285,8 +2121,10 @@ void gb_platform_save_state(GBContext* ctx)
+@@ -285,8 +2198,10 @@ void gb_platform_save_state(GBContext* ctx)
  {
      if (!ctx) return;
      mkdir("sdmc:/3ds", 0777);
@@ -2163,7 +2250,7 @@ index 9d2157a..8c455b1 100644
      if (!f) return;
  
      uint32_t magic = STATE_MAGIC, ver = STATE_VERSION;
-@@ -318,7 +2156,9 @@ void gb_platform_save_state(GBContext* ctx)
+@@ -318,7 +2233,9 @@ void gb_platform_save_state(GBContext* ctx)
  void gb_platform_load_state(GBContext* ctx)
  {
      if (!ctx) return;

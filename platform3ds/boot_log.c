@@ -5,11 +5,15 @@
  * Este modulo comecou so com marcos de boot (dezenas de chamadas), mas passou a
  * receber tambem a linha `perf:` a cada 600 quadros e a linha de sala a cada
  * troca de tela; nesse ritmo o custo entrou no quadro e virou queda de fps.
- * Agora o arquivo abre uma vez e fica aberto, com buffer do proprio stdio, e o
- * laco principal manda o buffer para o cartao de 30 em 30 segundos
- * (boot_log_despeja), que e o unico custo de cartao que sobra no meio do jogo.
- * As primeiras BOOT_LOG_SEMPRE linhas vao na hora, para o boot continuar provando
- * o que faz mesmo se o port travar logo depois.
+ * O que sobrou de escrita no cartao durante o jogo era caro demais para o audio:
+ * medido no New 2DS, um despejo de 6 a 16 ms tira um VBlank, e o DSP gasta dois
+ * quadros de som nesse buraco; a fila de 3 wavebufs de 512 (26 ms) esvaziava e o
+ * som cortava. Por isso o laco principal NAO escreve mais no cartao: as linhas
+ * caem num buffer grande do proprio stdio (toda a sessao cabe nele) e o arquivo
+ * so vai para o SD no shutdown (boot_log_fecha) e quando o jogador pede, com L+R
+ * (mesma tecla do despejo de quadros). As primeiras BOOT_LOG_SEMPRE linhas ainda
+ * vao na hora, para o boot continuar provando o que faz mesmo se o port travar
+ * logo depois; nesse pedaco o jogo nem comecou e um VBlank perdido nao pesa.
  */
 #include "boot_log.h"
 
@@ -20,12 +24,11 @@
 #define BOOT_LOG_LINHAS_MAX 400   /* teto de linhas por sessao */
 #define BOOT_LOG_TEXTO_MAX  200   /* bytes por mensagem, com o terminador */
 #define BOOT_LOG_SEMPRE     40    /* primeiras linhas vao ao cartao na hora */
-/* Depois do boot quem manda no cartao e o despejo periodico do laco principal
- * (30 s, ver hud_tick). Este lote so existe para o caso de uma sessao longa sem
- * despejo nenhum: 128 linhas dao uns 70 s no ritmo do port, entao na pratica ele
- * nao dispara no meio do jogo. Com 16 linhas, como era, ele disparava a cada 9 s
- * e cada despejo custa 6 a 16 ms, que derrubam um VBlank inteiro. */
-#define BOOT_LOG_LOTE       128   /* e depois uma a cada tantas linhas */
+/* O buffer do stdio tem que caber a sessao inteira, senao o proprio stdio
+ * despeja sozinho quando enche e volta a tirar VBlank no meio do jogo: 400
+ * linhas de ate 200 bytes mais o carimbo de tempo e o '\n' passam um pouco de
+ * 88 KB, entao 96 KB com folga. */
+#define BOOT_LOG_BUFFER     (96u * 1024u)
 
 static char              g_caminho[192] = "";
 static boot_log_clock_fn g_relogio      = NULL;
@@ -33,6 +36,7 @@ static FILE*             g_arquivo      = NULL; /* aberto ate boot_log_fecha */
 static int               g_aberto       = 0;   /* arquivo aceitou escrita */
 static int               g_desistiu     = 0;   /* falhou: nao tenta de novo */
 static unsigned          g_linhas       = 0;
+static char              g_buffer[BOOT_LOG_BUFFER];
 
 /* Anel na RAM com as ultimas linhas, escritas com ou sem arquivo no cartao. */
 static char     g_ram[BOOT_LOG_RAM_LINHAS][BOOT_LOG_RAM_TEXTO];
@@ -107,7 +111,7 @@ void boot_log(const char* formato, ...)
             g_aberto   = 0;
             return;
         }
-        setvbuf(g_arquivo, NULL, _IOFBF, 8192);
+        setvbuf(g_arquivo, g_buffer, _IOFBF, sizeof(g_buffer));
     }
     if (fprintf(g_arquivo, "%llu %s\n", ms, texto) <= 0) {
         g_desistiu = 1;
@@ -116,9 +120,11 @@ void boot_log(const char* formato, ...)
     }
     ++g_linhas;
 
-    /* No boot, e de vez em quando depois: escreve agora, para o cartao nao
-     * ficar uma eternidade atras do que ja aconteceu. */
-    if (g_linhas <= BOOT_LOG_SEMPRE || (g_linhas % BOOT_LOG_LOTE) == 0) {
+    /* So as linhas do boot vao na hora. Depois disso o texto fica no buffer do
+     * stdio e o cartao so e tocado no shutdown ou no L+R: cada ida ao cartao
+     * custa 6 a 16 ms e tira um VBlank, e com o audio de 512x3 isso esvazia a
+     * fila do DSP (ver o comentario do topo). */
+    if (g_linhas <= BOOT_LOG_SEMPRE) {
         boot_log_despeja();
     }
 }

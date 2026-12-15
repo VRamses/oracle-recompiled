@@ -473,11 +473,11 @@ static inline unsigned us_tique(uint64_t t)
 }
 
 #if defined(GBRT_PPU_TIME) && !defined(GBRT_PROFILE)
-/* O cartao SD dentro do quadro. O log despeja uma vez por segundo e o save grava
- * quando a RAM do jogo sossega; os dois rodam no hud_tick, ou seja, dentro do
- * quadro. No aparelho um open/write/close no SD custa milissegundos, e o log do
- * bloco nao mostra isso: some na media. Aqui cada ida ao cartao e cronometrada,
- * para o quadro lento ter culpado com nome. */
+/* O cartao SD dentro do quadro. O save grava quando a RAM do jogo sossega, e o
+ * log so vai ao cartao no L+R (e no shutdown); os dois rodam no hud_tick, ou
+ * seja, dentro do quadro. No aparelho um open/write/close no SD custa
+ * milissegundos, e o log do bloco nao mostra isso: some na media. Aqui cada ida
+ * ao cartao e cronometrada, para o quadro lento ter culpado com nome. */
 static unsigned g_sd_despejo_n, g_sd_despejo_pior, g_sd_despejo_ultimo, g_sd_despejo_soma;
 static unsigned g_sd_save_n, g_sd_save_pior, g_sd_save_ultimo, g_sd_save_soma;
 
@@ -936,7 +936,6 @@ void gb_platform_render_frame(const uint32_t* framebuffer)
 static uint16_t g_hud_px[BOT_W * BOT_H];   /* 153.600 B em .bss */
 static unsigned g_fps_frames  = 0;
 static uint64_t g_fps_last_ms = 0;
-static uint64_t g_log_despejo_ms = 0;   /* ultimo despejo do log no cartao */
 static uint64_t g_hud_last_ms = 0;
 static int      g_fps = 0;
 /* 1 = o HUD do jogo desenha a tela de baixo (normal). 0 = nao desenha, e quem
@@ -1434,21 +1433,13 @@ static void hud_tick(void)
         g_fps = (int)g_fps_frames;
         g_fps_frames = 0;
         g_fps_last_ms = now;
-        /* O log vai para o cartao SD a cada 30 s. Medido no New 2DS: o despejo
+        /* Nada de escrever o log no cartao aqui. Medido no New 2DS: um despejo
          * custa 6,1 a 16,1 ms dentro do quadro (log de 14/12/2026, linha `sd:
-         * despejo`), e como o quadro inteiro ja gasta ~13 ms, esses 6 a 16 ms
-         * derrubam um VBlank: era um engasgo de 33 ms a cada 5 s. Trinta segundos
-         * deixam o custo em um engasgo a cada 30 s, e o log continua inteiro
-         * porque o despejo final, no shutdown, grava tudo. Comecou em 1 s (1.0.13)
-         * e passou a 5 s em 1.0.15 pelo mesmo motivo. */
-        if (now - g_log_despejo_ms >= 30000) {
-            g_log_despejo_ms = now;
-#if defined(GBRT_PPU_TIME) && !defined(GBRT_PROFILE)
-            sd_mede_despejo();
-#else
-            boot_log_despeja();
-#endif
-        }
+         * despejo`), o quadro inteiro ja gasta ~13 ms, entao o despejo derruba
+         * um VBlank (engasgo de 33 ms). De 5 em 5 s era um engasgo a cada 5 s;
+         * de 30 em 30 s ainda tirava um VBlank a cada 30 s e, com a fila de
+         * 512x3 (26 ms), esvaziava o DSP e cortava o som. A gravacao agora e no
+         * shutdown ou no L+R (ver boot_log.c). */
     }
 
     /* Primeiros 10 s: a tela de baixo e do log de boot, nao do menu de abas. */
@@ -1917,13 +1908,22 @@ bool gb_platform_poll_events(GBContext* ctx)
 
     /* Diagnostico de artefato de tela: L+R segurados juntos gravam 12 quadros em
      * sdmc:/gbrt-dump/ (ver o comentario do topo do ppu.c). A trava solta a
-     * gravacao quando as duas teclas sobem, entao da para repetir a vontade. */
+     * gravacao quando as duas teclas sobem, entao da para repetir a vontade.
+     * O mesmo L+R manda o log para o cartao: durante o jogo o log so vive na
+     * RAM, e esta e a tecla para guardar o que ja aconteceu (o shutdown tambem
+     * grava). O custo de cartao aqui (6 a 16 ms, um VBlank) e escolha de quem
+     * apertou, e nao de um relogio. */
     if ((k & (KEY_L | KEY_R)) == (KEY_L | KEY_R)) {
         if (!g_dump_pediu) {
             g_dump_pediu = 1;
             gbrt_dump_pedido = 12;
             g_painel_restam = 12;
-            boot_log("despejo: gravando 12 quadros");
+            boot_log("despejo: gravando 12 quadros e o log");
+#if defined(GBRT_PPU_TIME) && !defined(GBRT_PROFILE)
+            sd_mede_despejo();
+#else
+            boot_log_despeja();
+#endif
         }
     } else {
         g_dump_pediu = 0;

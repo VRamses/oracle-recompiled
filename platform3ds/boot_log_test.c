@@ -124,7 +124,16 @@ int main(void)
     boot_log_configura(arq2, relogio_1234);
     for (int i = 0; i < 450; ++i) boot_log("linha %d", i);
     conf(boot_log_linhas() == 400, "teto de 400 linhas respeitado");
+    /* 1.5.8: o cartao so recebe as linhas do boot enquanto o jogo roda; o resto
+     * fica no buffer do stdio ate o fechamento (ou o L+R, que chama
+     * boot_log_despeja). Ver o comentario do topo de boot_log.c. */
     conf(le_arquivo(arq2, buf, sizeof(buf)) == 1, "arquivo do teto existe");
+    conf(conta_linhas(buf) == 40, "no meio do jogo o cartao tem so as 40 do boot");
+    boot_log_despeja();
+    conf(le_arquivo(arq2, buf, sizeof(buf)) == 1, "leitura depois do despejo");
+    conf(conta_linhas(buf) == 400, "o despejo do L+R leva as 400 linhas");
+    boot_log_fecha();
+    conf(le_arquivo(arq2, buf, sizeof(buf)) == 1, "arquivo do teto depois de fechar");
     conf(conta_linhas(buf) == 400, "arquivo do teto tem exatamente 400 linhas");
 
     /* --- 7. cabecalho do cartucho (boot_log_rom) ----------------------- */

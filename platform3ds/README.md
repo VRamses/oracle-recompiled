@@ -9,7 +9,7 @@ in the upstream repository (`sp00nznet/oracle-recompiled`).
 |---|---|
 | `3ds-toolchain.cmake` | CMake toolchain for devkitARM + libctru, without depending on devkitPro's `3DS.cmake` (which requires the MSYS cmake) |
 | `platform_3ds.c` | maintained copy of the libctru backend (this is the one the build uses) |
-| `platform_3ds.patch` | full diff of the backend against upstream (1,992 lines on 13/12/2026). Regenerate with `cd gbrecomp && git diff -- runtime/src/platform_3ds.c > ../platform3ds/platform_3ds.patch`. The new files of the port (`boot_log.c`, `boot_log.h`, `sram.c`, `oracle_state.c`, `hud/`) do not go into it because they live outside the submodule |
+| `platform_3ds.patch` | full diff of the backend against upstream (2,263 lines on 14/12/2026). Regenerate with `cd gbrecomp && git diff -- runtime/src/platform_3ds.c > ../platform3ds/platform_3ds.patch`. The new files of the port (`boot_log.c`, `boot_log.h`, `sram.c`, `oracle_state.c`, `hud/`) do not go into it because they live outside the submodule |
 | `boot_log.h`, `boot_log.c` | boot log at `sdmc:/gbrt-boot.log`, with an injected clock so that it can be tested on the PC |
 | `boot_log_test.c` | host test of the boot log (it needs neither devkitPro nor a 3DS) |
 | `hud/` | bottom screen: game HUD, four-tab menu, item and ring names, icons extracted from the game, the boot splash with the Triforce and the HUD host tests |
@@ -140,19 +140,26 @@ simulated, not measured on the device:
 | 512 x 3 | 1536 | 39 ms | 48 ms | 0 |
 
 512 x 3 with a 1024 frame target is the setting in the code: 33 ms of latency
-against the 176 ms the device measured, no starvation after the boot, and 26 ms
-of queued audio, which is enough to cover the VBlank that the 13 ms log flush
-takes once every 30 s. 512 x 2 does not work: each turn of the loop pushes one
-buffer and the DSP consumes 548 frames per frame, so there is nothing left to
-cover a late VBlank.
+against the 176 ms the device measured, and no starvation after the boot. 512 x 2
+does not work: each turn of the loop pushes one buffer and the DSP consumes 548
+frames per frame, so there is nothing left to cover a late VBlank. 26 ms of
+queued audio does not cover a **lost** VBlank either: the same probe with a
+dropped VBlank every 400 frames (the worst case of the old log flush) starves
+3 buffers per drop at 512 x 3 and 19 at 1024 x 2, and deeper queues (512 x 4,
+512 x 5, 1024 x 3) give byte for byte the same numbers, because the push needs a
+full buffer in the ring and the APU only makes 548 frames per frame. So the
+answer was not a deeper queue, it was to stop writing the SD card during play
+(see the log section below).
 
 ## Boot log on the SD card
 
 On a `.cia` there is no terminal: `printf()` shows up nowhere. If the port
 hangs or goes back to the home screen on its own, the only evidence of how far
 the boot got is the file `sdmc:/gbrt-boot.log`. Every boot milestone becomes a
-line with the milliseconds since the boot, opened and closed right away so that
-the last line survives a crash:
+line with the milliseconds since the boot. The first 40 lines are flushed to the
+card right away, so a crash in the boot still leaves proof on the card;
+everything after that waits in a RAM buffer and only reaches the card on **L+R**
+or on exit (the reason is measured, see below):
 
 ```
      18 preinit: crt0 chegou no backend, heap livre 198400 KB
@@ -209,8 +216,22 @@ of the log. The panel with the last 14 lines is still one hold of **SELECT**
 away (see the next section but one), and it is what was on the screen on every
 boot up to 1.1.0. It reads a ring of 14 lines in RAM (`boot_log_ram()`), so it
 works precisely in the case where the card `fopen` fails and the file never
-exists. Cost: dozens of file opens at boot, none per frame. The log stops by
-itself at 400 lines.
+exists. The log stops by itself at 400 lines.
+
+The card is written at three moments only: the first 40 lines (boot), **L+R**
+(which also dumps 12 frames to `sdmc:/gbrt-dump/`) and the shutdown
+(`boot_log_fecha()`, reached both by HOME/exit and by the end of the loop). The
+reason is measured: one flush of the stdio buffer costs 6.1 to 16.1 ms inside the
+frame (`sd: despejo` in the log of 14/12/2026, worst `lento-pior: total 33811 us`
+= exactly two VBlanks), the whole frame already takes ~13 ms, so every flush
+dropped a VBlank. Up to 1.5.7 it flushed every 5 s and 1.5.8 flushed every 30 s,
+which is where the `58.0 fps, drop 0` of the Nayru room came from. With 26 ms of
+queued audio the DSP queue empties in that hole and the music cuts, so the flush
+left the frame entirely: the 96 KB stdio buffer holds all 400 lines (88 KB worst
+case), which means stdio never flushes behind our back. The honest cost: if the
+app hangs or the battery dies, the lines after the 40th never reach the card; the
+SELECT panel still shows the last 14 of them on the screen, and L+R forces them
+out at any moment, at the price of one dropped VBlank that the player chose.
 
 The test of the log writer is a host one, without devkitPro:
 `bash platform3ds/build-host-tests.sh` compiles and runs `boot_log_test.exe`

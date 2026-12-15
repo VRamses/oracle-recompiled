@@ -30,10 +30,13 @@ while the app starts). See [`platform3ds/`](platform3ds/) for the
 backend, the build script and the full walkthrough.
 
 The 3DS loop advances exactly one Game Boy frame per VBlank, even while the game
-has its LCD off, and the audio path keeps 33 ms of latency instead of 176 ms.
-Both changes come from one device log: a room transition that runs with the LCD
-disabled used to batch nine emulated frames into one call (58.0 fps, 127 ms of
-CPU inside a single `gb_run_frame`, 176 ms of audio delivered at once). The
+has its LCD off, the audio path keeps 33 ms of latency instead of 176 ms, and
+nothing writes to the SD card while the game runs (the log is flushed on exit and
+on **L+R**). All three come from one device log: a room transition that runs with
+the LCD disabled used to batch nine emulated frames into one call (58.0 fps,
+127 ms of CPU inside a single `gb_run_frame`, 176 ms of audio delivered at once),
+and the periodic log flush inside the frame cost 6 to 16 ms, which dropped a
+VBlank and emptied the audio queue. The
 runtime now stops the emulated CPU at the frame budget and the loop waits for the
 VBlank every turn, with the trade-off that the 0.436 s the game spends with the
 LCD off shows the last frame frozen (a real GBC blanks the screen there). The
