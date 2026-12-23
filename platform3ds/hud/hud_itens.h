@@ -62,6 +62,14 @@ typedef struct {
     int indice;
 } hud_itens_alvo_t;
 
+/* Telas do menu novo do Ages (hud_ages.c). O Seasons continua nas abas
+ * antigas; estes valores so valem quando jogo == 0. */
+#define HUD_AGES_MAPA   0
+#define HUD_AGES_ITENS  1
+#define HUD_AGES_ANEIS  2    /* subpagina RINGS, dentro de ITENS */
+#define HUD_AGES_PAUSA  3
+#define HUD_AGES_GEAR   4    /* visao geral somente leitura */
+
 typedef struct {
     int aba;                        /* HUD_ABA_* */
     int jogo;                       /* 0 = Ages, 1 = Seasons (escolhe os icones) */
@@ -96,6 +104,33 @@ typedef struct {
     unsigned toque_contagem;
     int cru_x, cru_y;
     int cru_max_x, cru_max_y;
+
+    /* --- Menu novo do Ages (hud_ages.c) ---------------------------------
+     * O Seasons nao usa nada daqui. tela = HUD_AGES_*; pausa e uma sobreposicao
+     * modal por cima da tela atual. caixa/obtidos/ativo sao os aneis lidos do
+     * WRAM (ver oracle_read_rings); anel_sel e o indice na lista de aneis
+     * obtidos (0..total-1), nao o id.
+     *
+     * GEAR e somente leitura: item_a/item_b (ja lidos para os botoes) e os
+     * quatro campos abaixo sao o que ela mostra, alem dos aneis. Espada e
+     * escudo usam 0 = ainda nao tem, 1..3 = nivel, -1 = valor ilegivel;
+     * essencias = 0..8; heart_pieces = 0..3 pecas (a quarta vira coracao). */
+    int ages_tela;                  /* HUD_AGES_* */
+    int ages_pausa;                 /* 1 = menu de pausa na tela de baixo  */
+    int ages_pausa_sel;             /* 0 = CONTINUAR, 1 = SAIR             */
+    int ages_confirma_sair;         /* 1 = pedindo confirmacao do SAIR     */
+    int ages_cfg;                   /* 1 = subpagina de configuracao       */
+    int ages_cfg_sel;               /* 0 = idioma, 1 = audio, 2 = stereo   */
+    int ages_caixa[5];              /* ids 0..63, ou -1 = vazio            */
+    uint8_t ages_obtidos[8];        /* bitfield dos 64 aneis               */
+    int ages_total_aneis;
+    int ages_anel_ativo;            /* id do anel (0..63), -1 = nenhum      */
+    int ages_anel_sel;              /* indice na lista de obtidos           */
+    int ages_anel_pagina;
+    int ages_espada_nivel;          /* 0 = sem espada, 1..3, -1 = ilegivel  */
+    int ages_escudo_nivel;          /* 0 = sem escudo, 1..3, -1 = ilegivel  */
+    int ages_essencias;             /* 0..8, -1 = ilegivel                  */
+    int ages_heart_pieces;          /* 0..3 pecas, -1 = ilegivel            */
 } hud_itens_state_t;
 
 /* Qual retangulo esta em (x,y), nas coordenadas logicas de 320x240 com (0,0)

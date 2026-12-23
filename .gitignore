@@ -77,6 +77,8 @@ platform3ds/hud/hud_item_names.c
 platform3ds/hud/hud_item_names.h
 platform3ds/hud/hud_ring_names.c
 platform3ds/hud/hud_ring_names.h
+platform3ds/hud/hud_ring_icons.c
+platform3ds/hud/hud_ring_icons.h
 platform3ds/hud/t.c
 
 # Notas de trabalho locais (nao fazem parte do projeto publicado)
@@ -84,3 +86,4 @@ COMO-TESTAR.md
 ENTREGA.md
 PLANO.md
 RELATORIO-MADRUGADA.md
+HANDOFF-*.md

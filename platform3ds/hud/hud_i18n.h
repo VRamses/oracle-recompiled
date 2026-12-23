@@ -119,6 +119,43 @@ enum {
     HUD_T_ST_PAN_ON,      /* X pressed, pan on                               */
     HUD_T_ST_PAN_OFF,     /* X pressed, pan off                              */
 
+    /* --- menu novo do Ages (hud_ages.c) ---------------------------------- */
+    HUD_T_AGES_RINGS,     /* "RINGS" / "ANEIS"                               */
+    HUD_T_AGES_PAUSE,     /* "PAUSE" / "PAUSA"                               */
+    HUD_T_AGES_CONTINUE,  /* "CONTINUE" / "CONTINUAR"                        */
+    HUD_T_AGES_QUIT,      /* "QUIT" / "SAIR"                                 */
+    HUD_T_AGES_NO_RING,   /* "NO RING" / "SEM ANEL"                          */
+    HUD_T_AGES_ACTIVE,    /* "ACTIVE" / "ATIVO"                              */
+    HUD_T_AGES_PAGE,      /* "PAGE %d/%d"                                    */
+    HUD_T_AGES_TAP_EQUIP, /* "TAP TO EQUIP"                                  */
+    HUD_T_AGES_ASSIGN,    /* "X/Y ASSIGN"                                    */
+    HUD_T_AGES_NO_SAVE,   /* "QUIT DOES NOT SAVE"                            */
+    HUD_T_AGES_SAVE_HINT, /* "SAVE: START+SELECT"                            */
+    HUD_T_AGES_QUIT_CONF, /* "QUIT WITHOUT SAVING?"                          */
+    HUD_T_AGES_YES_NO,    /* "A YES  B NO"                                   */
+    HUD_T_AGES_HINT,      /* "A:EQUIP X/Y:PAGE SEL:ITEMS"                    */
+    HUD_T_AGES_CFG_HINT,  /* "D-PAD CHANGES  B BACK"                         */
+    HUD_T_AGES_RING_COUNT,/* "RINGS %d"                                      */
+    HUD_T_AGES_NO_RINGS,  /* "NO RINGS YET"                                  */
+    HUD_T_AGES_BOX,       /* "BOX" / "CAIXA"                                 */
+    HUD_T_AGES_EMPTY_BOX, /* "BOX EMPTY" / "CAIXA VAZIA"                     */
+    HUD_T_AGES_TAP_RING,  /* "TAP A RING TO EQUIP"                           */
+    HUD_T_AGES_START_SEL, /* "START+SELECT: SAVE"                            */
+    HUD_T_AGES_ITEM_HINT, /* "A/X:A B/Y:B TAP:CARD SEL:RINGS"                */
+    HUD_T_AGES_PREV,      /* "PREV" / "ANT"                                  */
+    HUD_T_AGES_NEXT,      /* "NEXT" / "PROX"                                 */
+
+    /* --- GEAR (visao geral somente leitura) ------------------------------ */
+    HUD_T_AGES_GEAR,      /* "GEAR" / "GEAR"                                 */
+    HUD_T_AGES_VIEW_ONLY, /* "VIEW ONLY" / "SO VISAO"                        */
+    HUD_T_AGES_EQUIPMENT, /* "EQUIPMENT" / "EQUIPAMENTO"                     */
+    HUD_T_AGES_KEY_ITEMS, /* "KEY ITEMS" / "ITENS-CHAVE"                     */
+    HUD_T_AGES_HEARTS,    /* "HEARTS" / "CORACOES"                           */
+    HUD_T_AGES_ESSENCES,  /* "ESSENCES" / "ESSENCIAS"                        */
+    HUD_T_AGES_HEART_PIECES, /* "PIECES" / "PECAS" (pecas de coracao)        */
+    HUD_T_AGES_SWORD,     /* "SWORD" / "ESPADA"                              */
+    HUD_T_AGES_SHIELD,    /* "SHIELD" / "ESCUDO"                             */
+
     HUD_T_TOTAL
 };
 

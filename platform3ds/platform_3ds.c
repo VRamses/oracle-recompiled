@@ -21,7 +21,9 @@
 #include "hud/hud.h"        /* HUD da tela de baixo */
 #include "hud/hud_i18n.h"   /* idioma do texto do painel */
 #include "hud/hud_itens.h"  /* abas ITENS/MAPA/SALVAR com toque */
+#include "hud/hud_ages.h"   /* tela de baixo nova do Ages (ALBW) */
 #include "hud/hud_item_names.h" /* nome do item pelo id, vindo do disassembly */
+#include "hud/hud_item_icons.h" /* icones 16x16 autenticos do HUD do topo */
 #include "hud/hud_log.h"    /* painel do log de boot na tela de baixo */
 #include "hud/hud_splash.h" /* triforce da tela de abertura */
 #include "oracle_state.h"   /* leitura do WRAM para o HUD */
@@ -35,6 +37,19 @@
 #include <string.h>
 #include <sys/stat.h>   /* mkdir */
 #include <time.h>       /* gmtime_r: hora do ultimo save no cartao SD */
+
+/* A tela de baixo tem dois desenhos possiveis, escolhidos em tempo de
+ * compilacao: o Ages usa a tela nova (hud_ages.c, estilo ALBW com a paleta do
+ * menu Start do Ages); o Seasons continua com as quatro abas antigas. */
+static void baixo_desenha(uint16_t* fb, int w, int h,
+                          const hud_itens_state_t* st)
+{
+#if ORACLE_JOGO
+    hud_itens_render(fb, w, h, st);
+#else
+    hud_ages_render(fb, w, h, st);
+#endif
+}
 
 #include <3ds.h>
 #include <3ds/services/ptmsysm.h>   /* RTC do aparelho em ms desde 2000 */
@@ -87,6 +102,15 @@ static int     g_lut_ready = 0;
 static unsigned g_frame_count = 0;
 static void hud_tick(void);
 
+/* Cartoes X/Y da tela de cima. O HUD nativo e desenhado pelo jogo no
+ * framebuffer de 240x216; o port cobre so a regiao dos cartoes B/A e desenha
+ * X/Y por cima, sem tocar no coracao, na rupia nem no contador nativos.
+ * Preparar e desenhar ficam separados porque o caminho com thread desenha o
+ * topo na thread de blit: quem prepara le o WRAM e o estado do HUD na thread
+ * principal; a thread so recebe o retrato ja resolvido. */
+static void hud_topo_xy_prepara(void);
+static void hud_topo_xy_desenha(uint8_t* fb);
+
 static void build_lut(void)
 {
     for (int i = 0; i < DST_W; ++i) g_lut_x[i] = (int16_t)(i * SCALE_DEN / SCALE_NUM);
@@ -129,6 +153,7 @@ static void build_lut(void)
 static int          g_audio_ok = 0;
 static int          g_aos_on   = 1;       /* filtro de qualidade ligado (botao Y) */
 static int          g_pan_on   = 0;       /* panorama por canal ligado (botao X) */
+static int          g_lr_swap  = 0;       /* aparelho entrega L/R invertidos */
 static char         g_status_text[20] = ""; /* ultima tecla de audio, 3 s no rodape */
 static uint64_t     g_status_until_ms = 0;  /* ate quando o recado fica na tela */
 static int16_t      g_aring[ARING * 2];
@@ -489,7 +514,7 @@ static inline unsigned us_tique(uint64_t t)
     return (unsigned)((t * 1000000ull) / TIQUE_HZ);
 }
 
-#if defined(GBRT_PPU_TIME) && !defined(GBRT_PROFILE)
+#if (defined(GBRT_PPU_TIME) || defined(GBRT_LENTO)) && !defined(GBRT_PROFILE)
 /* O cartao SD dentro do quadro. O save grava quando a RAM do jogo sossega, e o
  * log so vai ao cartao no L+R (e no shutdown); os dois rodam no hud_tick, ou
  * seja, dentro do quadro. No aparelho um open/write/close no SD custa
@@ -696,6 +721,20 @@ static void painel_grava(const uint8_t* fb)
     fclose(f);
 }
 
+#if !GBRT_BLIT_THREAD
+/* A tela de cima fica preta enquanto o LCD do GBC esta desligado. O PPU
+ * emulado nao levanta frame_done nesse estado, entao o laco passa voltas sem
+ * quadro fechado e, sem isto, a ultima imagem ficava congelada na tela durante
+ * a copia de VRAM da abertura e das trocas de sala (0,436 s por copia). O GBC
+ * real apaga a tela nesse intervalo; aqui o buffer de cima e apagado uma vez
+ * por intervalo e o primeiro quadro fechado depois disso volta a aparecer.
+ * So o caminho sincrono, que e o do build que sai, faz isso. */
+static int g_topo_apagado = 0;
+#if defined(GBRT_LENTO)
+static uint64_t g_topo_apagado_desde = 0;
+#endif
+#endif
+
 #if GBRT_BLIT_THREAD
 static Thread      g_blit_thread;
 static LightEvent  g_blit_tem_servico;   /* laco -> thread */
@@ -759,6 +798,7 @@ static void blit_worker(void* arg)
         if (g_topo_pend) {
             g_topo_pend = 0;
             blit_escala(g_blit_destino, g_blit_origem);
+            hud_topo_xy_desenha(g_blit_destino);
         }
         if (g_baixo_novo) {
             const int idx = g_baixo_idx;
@@ -773,7 +813,7 @@ static void blit_worker(void* arg)
         if (g_hud_novo) {
             g_hud_novo = 0;
             const uint64_t t_hud = agora_tique();
-            hud_itens_render(g_baixo_px, BAIXO_W, BAIXO_H, &g_itens_retrato);
+            baixo_desenha(g_baixo_px, BAIXO_W, BAIXO_H, &g_itens_retrato);
             uint8_t* fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
             if (fb) {
                 hud_to_gsp_bgr8(fb, g_baixo_px, BAIXO_W, BAIXO_H);
@@ -842,6 +882,23 @@ void gbrt_profile_add(int fase, uint32_t tiques)
     else if (fase == GBRT_FASE_SPR)    g_p_spr    += tiques;
 }
 
+#if !GBRT_BLIT_THREAD
+/* Apaga a tela de cima inteira (area do jogo e moldura) e registra o buffer
+ * preto para o proximo VBlank. Devolve 1 se o framebuffer veio; o chamador so
+ * marca o estado de apagado nesse caso. Nao mexe no painel_grava: se o pedido
+ * de L+R estiver pendente, o retrato da tela de cima continua esperando o
+ * proximo quadro de verdade. */
+static int topo_apaga(void)
+{
+    uint8_t* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
+    if (!fb) return 0;
+    memset(fb, 0, (size_t)TOP_W * TOP_H * 3);
+    gfxFlushBuffers();
+    gfxScreenSwapBuffers(GFX_TOP, true);
+    return 1;
+}
+#endif
+
 void gb_platform_render_frame(const uint32_t* framebuffer)
 {
     const uint64_t t_ini = agora_tique();
@@ -881,6 +938,7 @@ void gb_platform_render_frame(const uint32_t* framebuffer)
             return;
         }
 
+        hud_topo_xy_prepara();
         memcpy(g_blit_origem, framebuffer, sizeof g_blit_origem);
         g_blit_destino = fb_thread;
         g_topo_pend = 1;
@@ -918,7 +976,9 @@ void gb_platform_render_frame(const uint32_t* framebuffer)
      * mesmo lag de antes. Aqui o laco acorda no vblank, trabalha, registra o
      * buffer em ~8,7 ms e a varredura o pega no vblank de 16,7 ms: 8 ms de folga,
      * fase sempre igual. */
+    hud_topo_xy_prepara();
     blit_escala(fb, framebuffer);
+    hud_topo_xy_desenha(fb);
 
     /* O retrato da tela de cima sai do mesmo pedido de L+R e no mesmo quadro do
      * despejo do PPU: q000.bin e topo000.bin sao o mesmo quadro. */
@@ -935,6 +995,16 @@ void gb_platform_render_frame(const uint32_t* framebuffer)
     const uint64_t t_fim = agora_tique();
     g_f_desenho += t_fim - t_audio;
     g_ultimo_fim_render = t_fim;
+
+#if !GBRT_BLIT_THREAD
+    if (g_topo_apagado) {
+        g_topo_apagado = 0;
+#if defined(GBRT_LENTO)
+        boot_log("video: LCD religado, tela de cima voltou apos %u ms",
+                 (unsigned)(us_tique(t_fim - g_topo_apagado_desde) / 1000u));
+#endif
+    }
+#endif
 
     ++g_frame_count;
     hud_tick();
@@ -976,17 +1046,58 @@ static hud_state_t       g_hud_st;      /* o que a tela desenha e a aba MAPA le 
 static hud_state_t       g_hud_teste;   /* so para saber se o jogo ja comecou */
 static int               g_hud_forcar;  /* 1 = redesenha no proximo tick */
 
+/* Ultimo retrato que foi para a tela de baixo. O HUD e estatico entre
+ * mudancas: nao ha animacao dependente de tempo. Redesenhar a 10 Hz mesmo
+ * quando nada mudou custava 0,44 a 0,82 ms por quadro no Azahar e derrubava
+ * o menu de 60 para ~20 fps (o desenho de um quadro de HUD custa ~8 ms e cai
+ * sempre no mesmo ponto do laco). Agora so desenha quando o estado muda; fps,
+ * status, toque, selecao e lingua entram na comparacao. */
+static int               g_hud_ultimo_valido;
+static int               g_hud_ultima_lingua;
+static hud_itens_state_t g_hud_ultimo_itens;
+static hud_state_t       g_hud_ultimo_hud;
+
+/* Preenche os retratos comparaveis e diz se a tela de baixo precisa ser
+ * redesenhada. frames muda todo quadro e nao aparece na tela; o ponteiro hud
+ * e o mesmo objeto sempre, entao os dois ficam de fora. forcar vem de
+ * g_hud_forcar (troca de tela, idioma, fim do painel de log). */
+static int hud_estado_mudou(int forcar, hud_itens_state_t* itens, hud_state_t* hud)
+{
+    *itens = g_itens;
+    itens->hud = NULL;
+    *hud = g_hud_st;
+    hud->frames = 0;
+
+    if (forcar || !g_hud_ultimo_valido)
+        return 1;
+    if (hud_lang_get() != g_hud_ultima_lingua)
+        return 1;
+    return memcmp(itens, &g_hud_ultimo_itens, sizeof(*itens)) != 0 ||
+           memcmp(hud, &g_hud_ultimo_hud, sizeof(*hud)) != 0;
+}
+
+static void hud_estado_gravado(const hud_itens_state_t* itens,
+                               const hud_state_t* hud)
+{
+    g_hud_ultimo_itens = *itens;
+    g_hud_ultimo_hud = *hud;
+    g_hud_ultima_lingua = hud_lang_get();
+    g_hud_ultimo_valido = 1;
+}
+
 /* 1 = a tela de baixo ainda e da triforce da abertura. O jogo do Oracle gasta
  * os primeiros segundos em logotipo, tela de titulo e escolha de arquivo, e
  * nessa fase a RAM do jogo nao tem vida, sala nem inventario: mostrar o painel
  * ali e mostrar numero que nao existe. A triforce sai quando a RAM fica
- * plausivel E o jogador aperta uma tecla com ela plausivel (escolher o
- * arquivo), e nao sai mais nesta sessao. */
+ * plausivel E o jogo entra em wGameState >= 2 (o arquivo foi escolhido e
+ * initializeGame rodou). Depois que o jogo ja rodou, a triforce volta se o
+ * wGameState voltar a 0: e o reset do proprio jogo (Save & Quit) ou o QUIT do
+ * port. Durante o jogo normal os estados sao 1, 2 e 3; so o reset zera. */
 static int               g_baixo_triforce = 0;
+static int               g_ja_esteve_no_jogo = 0; /* ja viu wGameState 2/3 */
 static uint64_t          g_ok_desde_ms = 0;    /* desde quando a RAM esta plausivel */
-static uint64_t          g_tecla_ms = 0;       /* ultima tecla de acao na abertura */
-static int               g_tecla_ok = 0;       /* essa tecla veio com a RAM plausivel */
 static uint64_t          g_abertura_prox_ms = 0; /* proximo retrato do WRAM no log */
+static void ages_entra_titulo(void);
 
 /* Diagnostico de artefato de tela: quantos quadros o ppu.c ainda tem de gravar
  * em sdmc:/gbrt-dump/ e a trava que impede pedir de novo com L+R segurados. */
@@ -1205,13 +1316,15 @@ static void hud_cfg_grava(void)
     fprintf(f, "lang=%s\n", hud_lang_code(hud_lang_get()));
     fprintf(f, "quality=%d\n", g_aos_on ? 1 : 0);
     fprintf(f, "pan=%d\n", g_pan_on ? 1 : 0);
+    fprintf(f, "lr_swap=%d\n", g_lr_swap ? 1 : 0);
     if (fclose(f) != 0) {
         g_itens.cfg_ok = 0;
         boot_log("cfg: falha ao fechar %s", caminho);
         return;
     }
     g_itens.cfg_ok = 1;
-    boot_log("cfg: gravado %s (lang=%s)", caminho, hud_lang_code(hud_lang_get()));
+    boot_log("cfg: gravado %s (lang=%s, lr_swap=%d)", caminho,
+             hud_lang_code(hud_lang_get()), g_lr_swap);
 }
 
 /* Le o arquivo no boot. Sem arquivo o padrao e ingles, que e o que o hud_i18n
@@ -1256,11 +1369,14 @@ static void hud_cfg_le(void)
         } else if (strcmp(linha, "pan") == 0) {
             g_pan_on = (valor[0] == '1');
             ++achou;
+        } else if (strcmp(linha, "lr_swap") == 0) {
+            g_lr_swap = (valor[0] == '1');
+            ++achou;
         }
     }
     fclose(f);
-    boot_log("cfg: lido %s (%d chaves, lang=%s)", caminho, achou,
-             hud_lang_code(hud_lang_get()));
+    boot_log("cfg: lido %s (%d chaves, lang=%s, lr_swap=%d)", caminho, achou,
+             hud_lang_code(hud_lang_get()), g_lr_swap);
 }
 
 /* Troca o idioma e grava na hora: a escolha tem que sobreviver a fechar o app,
@@ -1289,6 +1405,47 @@ static void itens_atualiza(void)
         g_itens.slot_valido = 1;
     } else {
         g_itens.slot_valido = 0;
+    }
+
+    /* Aneis do Ages (a caixa de 5, o bitfield dos 64 e o id ativo).
+     * No Seasons o campo fica zerado e ninguem le. */
+    {
+        oracle_aneis_t aneis;
+        oracle_read_rings(g_ctx, &aneis);
+        for (int i = 0; i < ORACLE_ANEIS_CAIXA_N; ++i) {
+            const uint8_t v = aneis.caixa[i];
+            g_itens.ages_caixa[i] = (v == 0xFF || v >= 64) ? -1 : (int)v;
+        }
+        memcpy(g_itens.ages_obtidos, aneis.obtidos, sizeof(g_itens.ages_obtidos));
+        g_itens.ages_total_aneis = aneis.total;
+        g_itens.ages_anel_ativo = aneis.ativo;
+        if (g_itens.ages_total_aneis <= 0)
+            g_itens.ages_anel_sel = 0;
+        else if (g_itens.ages_anel_sel < 0)
+            g_itens.ages_anel_sel = 0;
+        else if (g_itens.ages_anel_sel >= g_itens.ages_total_aneis)
+            g_itens.ages_anel_sel = g_itens.ages_total_aneis - 1;
+    }
+
+    /* Equipamento e progresso da tela GEAR (somente leitura). A/B sao
+     * revalidados aqui para que um valor fora de 0..0x67 apareca como vazio
+     * no cartao e nao como item quebrado. */
+    {
+        oracle_gear_t gear;
+
+        if (oracle_read_gear(g_ctx, &gear)) {
+            g_itens.item_a = (uint8_t)(gear.item_a < 0 ? 0 : gear.item_a);
+            g_itens.item_b = (uint8_t)(gear.item_b < 0 ? 0 : gear.item_b);
+            g_itens.ages_espada_nivel = gear.espada_nivel;
+            g_itens.ages_escudo_nivel = gear.escudo_nivel;
+            g_itens.ages_essencias = gear.essencias;
+            g_itens.ages_heart_pieces = gear.heart_pieces;
+        } else {
+            g_itens.ages_espada_nivel = -1;
+            g_itens.ages_escudo_nivel = -1;
+            g_itens.ages_essencias = -1;
+            g_itens.ages_heart_pieces = -1;
+        }
     }
 
     g_itens.sram_bytes    = (int)g_sram.size;
@@ -1438,9 +1595,139 @@ static int splash_roda(void)
     return 1;
 }
 
+/* --- Topo com X/Y ---------------------------------------------------------
+ *
+ * O topo e desenhado pelo jogo (240x216 em (80,12)), nao pelo HUD do port.
+ * A regiao dos dois cartoes nativos (B e A) e coberta com o creme medido na
+ * captura 1.6.4, e por cima vao os rotulos X/Y, as hastes e os icones 16x16
+ * autenticos. Rupia, contador e coracoes nativos ficam como estao: esta
+ * camada nao mexe neles.
+ *
+ * A geometria e a do mockup aprovado em 800x480 dividida por 2:
+ *   rotulo X (81,14)  hastes x=89 e x=130  icone x=103
+ *   rotulo Y (141,14) hastes x=149 e x=190 icone x=163
+ * Os rotulos ficam 1 px a esquerda do mockup para deixar 1 px de creme entre
+ * a ultima coluna do glifo e a haste, como no B/A nativo (captura 1.6.4:
+ * B em x=82..87 com a haste em x=89; A em x=142..147 com a haste em x=149).
+ * As hastes vao de y=14 a y=34 e os icones de y=16 a y=31, como no mockup.
+ * O rotulo usa os glifos X/Y do proprio HUD do port (8x8, traco de 2 px),
+ * pois o gfx_hud original nao tem tiles de X/Y; os icones sao os mesmos 16x16
+ * de hud_item_icons.c, sem esticar, com a paleta RGB565 convertida para BGR8.
+ *
+ * O portao de visibilidade le o estado do jogo, nao o menu do port: durante
+ * o campo o topo continua com X/Y tambem com o painel ITS/GEAR aberto embaixo.
+ * Quando o jogo esconde o HUD (cutscene, menu START, transicao) ou muda de
+ * estado, a camada sai e o topo nativo volta a aparecer. */
+#define TOPO_XY_CREME_R 255
+#define TOPO_XY_CREME_G 214
+#define TOPO_XY_CREME_B 140
+
+static int g_topo_xy_visivel;
+static int g_topo_xy_item_x;
+static int g_topo_xy_item_y;
+
+static const uint8_t topo_xy_glifo_x[8] = {
+    0x66, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x66, 0x00
+};
+static const uint8_t topo_xy_glifo_y[8] = {
+    0x66, 0x66, 0x66, 0x3C, 0x18, 0x18, 0x18, 0x00
+};
+
+static void topo_xy_pixel(uint8_t* fb, int x, int y,
+                          int r, int g, int b)
+{
+    const size_t i = ((size_t)x * TOP_H + (TOP_H - 1 - y)) * 3;
+    fb[i + 0] = (uint8_t)b;
+    fb[i + 1] = (uint8_t)g;
+    fb[i + 2] = (uint8_t)r;
+}
+
+static void topo_xy_retangulo(uint8_t* fb, int x, int y, int w, int h,
+                              int r, int g, int b)
+{
+    for (int dy = 0; dy < h; ++dy)
+        for (int dx = 0; dx < w; ++dx)
+            topo_xy_pixel(fb, x + dx, y + dy, r, g, b);
+}
+
+static void topo_xy_glifo(uint8_t* fb, int x, int y, const uint8_t* bits)
+{
+    for (int row = 0; row < 7; ++row) {
+        const uint8_t b = bits[row];
+        for (int col = 0; col < 8; ++col) {
+            if (b & (uint8_t)(0x80u >> col))
+                topo_xy_pixel(fb, x + col, y + row, 0, 0, 0);
+        }
+    }
+}
+
+static void topo_xy_icone(uint8_t* fb, int x, int y, int id)
+{
+    const hud_icone_t* ic = hud_item_icone(0, id);
+    const unsigned short* pal;
+
+    if (!ic || ic->pal >= HUD_ICONE_PALETAS) return;
+    pal = hud_icone_paletas_ages[ic->pal];
+
+    for (int iy = 0; iy < HUD_ICONE_LADO; ++iy) {
+        for (int ix = 0; ix < HUD_ICONE_LADO; ++ix) {
+            const unsigned char idx = ic->pix[iy * HUD_ICONE_LADO + ix];
+            unsigned short c;
+            int r, g, b;
+
+            if (idx == 0 || idx >= 4) continue;  /* 0 e o fundo da celula */
+            c = pal[idx];
+            r = ((c >> 11) & 31) * 255 / 31;
+            g = ((c >> 5) & 63) * 255 / 63;
+            b = (c & 31) * 255 / 31;
+            topo_xy_pixel(fb, x + ix, y + iy, r, g, b);
+        }
+    }
+}
+
+/* Le o que a camada vai mostrar. Roda na thread principal, antes do blit. */
+static void hud_topo_xy_prepara(void)
+{
+    g_topo_xy_visivel = 0;
+    g_topo_xy_item_x = 0;
+    g_topo_xy_item_y = 0;
+
+    if (!g_hud_auto || !g_ctx || g_baixo_triforce) return;
+    if (!oracle_hud_topo_visivel(g_ctx)) return;
+
+    g_topo_xy_visivel = 1;
+    g_topo_xy_item_x = g_itens.item_a;
+    g_topo_xy_item_y = g_itens.item_b;
+}
+
+/* Desenha o retrato preparado. Pode rodar na thread de blit. */
+static void hud_topo_xy_desenha(uint8_t* fb)
+{
+    if (!fb || !g_topo_xy_visivel) return;
+
+    /* Cobre so os cartoes B/A nativos, de x=80 a x=197. A rupia nativa comeca
+     * em x=202 e os coracoes em x=236; o contador fica entre os dois. */
+    topo_xy_retangulo(fb, 80, 12, 118, 24,
+                      TOPO_XY_CREME_R, TOPO_XY_CREME_G, TOPO_XY_CREME_B);
+
+    topo_xy_glifo(fb, 81, 14, topo_xy_glifo_x);
+    topo_xy_glifo(fb, 141, 14, topo_xy_glifo_y);
+
+    topo_xy_retangulo(fb, 89, 14, 2, 21, 0, 0, 0);
+    topo_xy_retangulo(fb, 130, 14, 2, 21, 0, 0, 0);
+    topo_xy_retangulo(fb, 149, 14, 2, 21, 0, 0, 0);
+    topo_xy_retangulo(fb, 190, 14, 2, 21, 0, 0, 0);
+
+    if (g_topo_xy_item_x > 0)
+        topo_xy_icone(fb, 103, 16, g_topo_xy_item_x);
+    if (g_topo_xy_item_y > 0)
+        topo_xy_icone(fb, 163, 16, g_topo_xy_item_y);
+}
+
 static void hud_tick(void)
 {
     const uint64_t now = osGetTime();      /* ms desde o boot */
+    int forcar = 0;
 
     /* No teste de video a tela de baixo e do teste: nao ha jogo para ler, e
      * deixar o HUD automatico aqui apagaria a cena em 100 ms. */
@@ -1472,6 +1759,7 @@ static void hud_tick(void)
     }
 
     if (g_hud_forcar) {
+        forcar = 1;
         g_hud_forcar = 0;
         g_hud_last_ms = 0;
     }
@@ -1479,37 +1767,55 @@ static void hud_tick(void)
     g_hud_last_ms = now;
 
     /* A tela de baixo continua na triforce da abertura ate o jogo comecar de
-     * verdade. Ate 13/12/2026 o sinal era so a RAM ficar plausivel por 1 s, e
-     * isso falhou no aparelho: o seletor de arquivo do jogo carrega o resumo do
-     * save para desenhar a lista, entao vida e sala ja sao plausiveis ali e o
-     * painel aparecia no seletor, nao no jogo. Agora sao dois sinais: RAM
-     * plausivel e uma tecla de acao apertada DEPOIS que ela ficou plausivel
-     * (escolher o arquivo), mais 1 s de folga para a tela do jogo entrar.
+     * verdade. O sinal e wGameState ($C2EE): 0 = initializeGame, 1 =
+     * loadingRoom, 2 = standardGameState, 3 = linkSummonedCutscene. No
+     * logotipo e no seletor de arquivo o jogo ainda nao chamou initializeGame,
+     * entao o byte fica em 0; a RAM pode ficar plausivel ali porque o seletor
+     * le o resumo do save para desenhar a lista. Ate 13/12/2026 o portao era
+     * so a RAM plausivel; depois virou RAM plausivel + uma tecla de acao + 1 s,
+     * e as duas versoes abriam o painel no seletor quando a tecla era START.
+     * Agora o portao espera o estado de jogo de verdade, entao so troca a tela
+     * de baixo depois que o arquivo foi escolhido e initializeGame rodou.
      *
-     * Saida de seguranca: 20 s de RAM plausivel sem nenhuma tecla tambem solta
-     * o painel. Sem isso, um estado que nunca recebesse tecla deixaria a tela
-     * de baixo na triforce para sempre, e HUD que nao volta e pior que HUD
+     * Saida de seguranca: 20 s de RAM plausivel sem wGameState 2/3 tambem solta
+     * o painel. Sem isso, um endereco que mudasse numa ROM futura deixaria a
+     * tela de baixo na triforce para sempre, e HUD que nao volta e pior que HUD
      * atrasado. */
     if (g_baixo_triforce) {
         const int ok = (oracle_read_hud_state(g_ctx, &g_hud_teste)
                         & ORACLE_HUD_LIDO_OK) != 0;
+        const int estado = oracle_estado_jogo(g_ctx);
 
         /* Uma linha a cada 300 ms enquanto a triforce esta na tela de baixo: e
          * o retrato que mostra, no log, o que o WRAM tem no logotipo, no titulo
          * e no seletor de arquivo. Sem esse retrato qualquer portao e chute. */
         if (!g_abertura_prox_ms || now >= g_abertura_prox_ms) {
+            static oracle_diag_t ultimo;
+            static int tem_ultimo, ultimo_ok;
             oracle_diag_t d;
 
             g_abertura_prox_ms = now + 300;
+            memset(&d, 0, sizeof d);
             oracle_diag_abertura(g_ctx, &d);
-            boot_log("abertura: vida %02X/%02X, rupees %02X%02X, grupo %02X, "
-                     "sala %02X, dun %02X, itens %02X/%02X, anel %02X, ok %d, "
-                     "tecla_ok %d",
-                     (unsigned)d.vida_cur, (unsigned)d.vida_max,
-                     (unsigned)d.rupees_hi, (unsigned)d.rupees_lo,
-                     (unsigned)d.grupo, (unsigned)d.sala, (unsigned)d.dungeon,
-                     (unsigned)d.item_a, (unsigned)d.item_b, (unsigned)d.anel,
-                     ok, g_tecla_ok);
+            /* So registra quando o retrato muda. O titulo e o seletor de arquivo
+             * ficam segundos com os mesmos bytes, e repetir a linha a cada
+             * 300 ms enchia as 40 linhas que vao ao cartao na hora, empurrando
+             * para o buffer (que so sai no shutdown) justamente as linhas do
+             * jogo que interessam. */
+            if (!tem_ultimo || ok != ultimo_ok ||
+                memcmp(&d, &ultimo, sizeof d) != 0) {
+                boot_log("abertura: vida %02X/%02X, rupees %02X%02X, grupo %02X, "
+                         "sala %02X, dun %02X, itens %02X/%02X, anel %02X, ok %d, "
+                         "estado %d",
+                         (unsigned)d.vida_cur, (unsigned)d.vida_max,
+                         (unsigned)d.rupees_hi, (unsigned)d.rupees_lo,
+                         (unsigned)d.grupo, (unsigned)d.sala, (unsigned)d.dungeon,
+                         (unsigned)d.item_a, (unsigned)d.item_b, (unsigned)d.anel,
+                         ok, estado);
+                ultimo = d;
+                ultimo_ok = ok;
+                tem_ultimo = 1;
+            }
         }
 
         if (!ok) {
@@ -1518,29 +1824,38 @@ static void hud_tick(void)
         }
         if (!g_ok_desde_ms) g_ok_desde_ms = now;
 
-        /* A tecla so vale se veio com a RAM ja plausivel: a tecla do titulo,
-         * que vem antes, nao conta como escolha de arquivo. */
-        if (!g_tecla_ok && g_tecla_ms && g_tecla_ms >= g_ok_desde_ms) {
-            g_tecla_ok = 1;
-            boot_log("abertura: tecla com a RAM plausivel, painel 1 s depois");
-        }
-
-        if (g_tecla_ok) {
-            if (now - g_tecla_ms >= 1000 && now - g_ok_desde_ms >= 1000) {
-                g_baixo_triforce = 0;
-                boot_log("boot: jogo comecou, a tela de baixo vira o painel");
-            }
+        if (estado == 2 || estado == 3) {
+            g_baixo_triforce = 0;
+            g_ja_esteve_no_jogo = 1;
+            forcar = 1;   /* a triforce ocupava a tela de baixo */
+            boot_log("boot: jogo comecou (wGameState=%d), a tela de baixo vira o painel",
+                     estado);
         } else if (now - g_ok_desde_ms >= 20000) {
             g_baixo_triforce = 0;
-            boot_log("abertura: 20 s de RAM plausivel sem tecla, painel assume");
+            forcar = 1;
+            boot_log("abertura: 20 s de RAM plausivel sem wGameState 2/3 (estado %d), "
+                     "painel assume", estado);
         }
         if (g_baixo_triforce) return;
     }
 
-    ++g_f_redraws;
+    /* Depois que o jogo ja rodou, wGameState 0 e o reset do proprio jogo
+     * (opcao Save & Quit do menu START+SELECT) ou o QUIT do port. O estado 1
+     * aparece a cada troca de sala e nao pode armar a triforce. */
+    if (!g_baixo_triforce && g_ctx) {
+        const int estado = oracle_estado_jogo(g_ctx);
+
+        if (estado == 2 || estado == 3) {
+            g_ja_esteve_no_jogo = 1;
+        } else if (estado == 0 && g_ja_esteve_no_jogo) {
+            boot_log("abertura: jogo voltou ao titulo (wGameState=0), triforce de novo");
+            ages_entra_titulo();
+            return;
+        }
+    }
 
     /* Antes de desenhar: se o jogo salvou e a RAM sossegou, grava no SD. */
-#if defined(GBRT_PPU_TIME) && !defined(GBRT_PROFILE)
+#if (defined(GBRT_PPU_TIME) || defined(GBRT_LENTO)) && !defined(GBRT_PROFILE)
     sd_mede_save();
 #else
     (void)sram_batida();
@@ -1562,17 +1877,27 @@ static void hud_tick(void)
     itens_atualiza();
     g_f_hud_ler += agora_tique() - t_parte;
     t_parte = agora_tique();
+
+    /* O retrato comparavel e decidido uma vez; o desenho so acontece se o
+     * estado mudou (ou se alguem pediu g_hud_forcar), para o menu estatico nao
+     * gastar 8 ms a cada 100 ms. */
+    hud_itens_state_t cmp_itens;
+    hud_state_t cmp_hud;
+    const int desenhar = hud_estado_mudou(forcar, &cmp_itens, &cmp_hud);
+
 #if GBRT_BLIT_THREAD
     /* Com a thread, o laco nao desenha nada: copia o estado para o retrato dela.
      * A copia e de struct pequena, custa microssegundos, e a thread faz o desenho
      * de 320x240 enquanto o laco ja esta no proximo quadro do GBC. */
     if (g_blit_ligado) {
-        if (!g_hud_ocupado) {
+        if (!g_hud_ocupado && desenhar) {
             g_hud_retrato  = *st;
             g_itens_retrato = g_itens;
             g_itens_retrato.hud = &g_hud_retrato;
             g_hud_ocupado = 1;
             g_hud_novo    = 1;
+            ++g_f_redraws;
+            hud_estado_gravado(&cmp_itens, &cmp_hud);
             LightEvent_Signal(&g_blit_tem_servico);
         }
         g_f_hud_desenho += agora_tique() - t_parte;
@@ -1581,7 +1906,10 @@ static void hud_tick(void)
     } else
 #endif
     {
-        hud_itens_render(g_hud_px, BOT_W, BOT_H, &g_itens);
+        if (desenhar) {
+            ++g_f_redraws;
+            baixo_desenha(g_hud_px, BOT_W, BOT_H, &g_itens);
+        }
         g_f_hud_desenho += agora_tique() - t_parte;
         t_parte = agora_tique();
     }
@@ -1636,8 +1964,11 @@ static void hud_tick(void)
     if (!g_blit_ligado)
 #endif
     {
-        gb_platform_show_hud(g_hud_px);
-        g_f_hud_desenho += agora_tique() - t_parte;
+        if (desenhar) {
+            gb_platform_show_hud(g_hud_px);
+            g_f_hud_desenho += agora_tique() - t_parte;
+            hud_estado_gravado(&cmp_itens, &cmp_hud);
+        }
     }
 }
 
@@ -1681,6 +2012,8 @@ bool gb_platform_init(int scale)
      * cartao esta com a build de diagnostico ou com a de entrega: as duas tem a
      * mesma identidade no menu e o log do aparelho nao trazia versao nenhuma. */
     boot_log("boot: build de diagnostico (mede PPU por linha e quadros lentos)");
+#elif defined(GBRT_LENTO) && !defined(GBRT_PROFILE)
+    boot_log("boot: build de diagnostico (quadros lentos e pior quadro, sem medir PPU por linha)");
 #endif
 
     gfxInitDefault();
@@ -1733,13 +2066,26 @@ bool gb_platform_init(int scale)
     g_itens.jogo = 1;
 #else
     g_itens.jogo = 0;
+    /* Estado inicial do menu novo do Ages: ITENS na tela de baixo, item 0
+     * selecionado, sem anel ativo e configuracao fechada. */
+    g_itens.selecionado = 0;
+    g_itens.ages_tela = HUD_AGES_TELA_PADRAO;
+    g_itens.ages_pausa = 0;
+    g_itens.ages_pausa_sel = 0;
+    g_itens.ages_confirma_sair = 0;
+    g_itens.ages_cfg = 0;
+    g_itens.ages_cfg_sel = 0;
+    g_itens.ages_anel_ativo = -1;
+    g_itens.ages_anel_sel = 0;
+    g_itens.ages_total_aneis = 0;
+    for (int i = 0; i < ORACLE_ANEIS_CAIXA_N; ++i) g_itens.ages_caixa[i] = -1;
 #endif
     /* Idioma e audio escolhidos na sessao passada, lidos do cartao SD antes do
      * primeiro desenho: a tela de baixo ja nasce no idioma do jogador. */
     hud_cfg_le();
     g_itens.audio_qualidade = g_aos_on ? 1 : 0;
     g_itens.audio_pan       = g_pan_on ? 1 : 0;
-    hud_itens_render(g_hud_px, BOT_W, BOT_H, &g_itens);
+    baixo_desenha(g_hud_px, BOT_W, BOT_H, &g_itens);
     /* Abertura: a triforce nas duas telas, no lugar do painel de texto. O painel
      * do log ficou como modo de diagnostico (SELECT apertado no boot), e o log
      * em arquivo continua valendo nos dois caminhos. */
@@ -1868,11 +2214,762 @@ static void audio_toggle_pan(void)
     hud_cfg_marca();          /* gravado no proximo tique do HUD */
 }
 
+/* --- Menu do Ages -------------------------------------------------------
+ * O Start do Ages abre a pausa (CONTINUAR / SAIR), como no ALBW. Fora do menu
+ * a tela de baixo mostra ITENS, a face principal; o menu abre nela por R ou
+ * SELECT, abre em GEAR por L, ou abre pela regiao tocada (GEAR, ITENS, RINGS
+ * ou MAPA). Dentro do menu, L mostra GEAR e R mostra ITENS; SELECT alterna
+ * ITENS e RINGS, que e subpagina de ITENS. GEAR e somente leitura e e o unico
+ * lugar de onde CONFIG abre; o mapa tem botao proprio na faixa de cima e
+ * continua acessivel sem fechar o menu. O Seasons continua no HUD antigo
+ * (hud_itens.c), selecionado em tempo de compilacao por ORACLE_JOGO.
+ *
+ * Tudo aqui roda bloqueado dentro de gb_platform_poll_events: o topo congela,
+ * o laco do jogo nao avanca e hud_tick nao roda, entao o desenho da tela de
+ * baixo e exclusivo deste laco. O audio deixa de ser alimentado enquanto o
+ * menu esta aberto (g_ar = g_aw drena a fila de 3 buffers do DSP, ~26 ms) e
+ * volta a ser alimentado quando o jogo retoma. */
+
+static int g_idade_start_pend;   /* Start ja desceu sozinho; esperando soltar */
+/* Start/Select que ainda estao pressionados quando um menu nosso fecha. Sem
+ * isso, o START que fecha a pausa (ou um SELECT segurado) vaza para o jogo no
+ * quadro seguinte e o jogo abre o menu original por cima. Cada tecla fica
+ * ignorada ate ser solta. */
+static uint32_t g_idade_teclas_ignorar;
+/* Teclas dessa mascara que ja foram avisadas no log, para o aviso sair uma vez
+ * por fechamento em vez de repetir a cada quadro enquanto a tecla segue presa. */
+static uint32_t g_idade_teclas_avisadas;
+
+/* Grade da lista de aneis em hud_ages.c: 6 colunas x 2 linhas, 12 por pagina.
+ * O D-pad anda uma coluna por vez e X/Y viram uma pagina inteira. */
+#define AGES_ANEIS_COLS     6
+#define AGES_ANEIS_POR_PAG  12
+
+/* Redesenha a tela de baixo agora, sem passar pelo hud_tick. */
+static void ages_desenha_agora(void)
+{
+    const uint64_t now = osGetTime();
+    hud_state_t* st = &g_hud_st;
+
+    if (!g_ctx) return;
+    memset(st, 0, sizeof(*st));
+    oracle_read_hud_state(g_ctx, st);
+    st->fps       = g_fps;
+    st->frames    = g_frame_count;
+    st->wram_bank = (int)g_ctx->wram_bank;
+    if (now < g_status_until_ms && g_status_text[0])
+        snprintf(st->status, sizeof(st->status), "%s", g_status_text);
+    st->audio_dropped = g_audio_ok ? (unsigned)ndspGetDroppedFrames() : 0u;
+
+    itens_atualiza();
+    hud_ages_render(g_hud_px, BOT_W, BOT_H, &g_itens);
+    gb_platform_show_hud(g_hud_px);
+    g_hud_forcar = 1;
+}
+
+/* Coloca a tela de baixo de volta na triforce e zera o estado dos menus
+ * nossos. Chamado quando o jogo volta ao titulo, tanto pelo QUIT do port
+ * quanto pela opcao Save & Quit do menu original. */
+static void ages_entra_titulo(void)
+{
+    g_baixo_triforce = 1;
+    g_ok_desde_ms    = 0;
+    g_abertura_prox_ms = 0;
+    g_log_tela_on    = 0;
+    g_idade_start_pend = 0;
+    g_sala_antes     = -1;
+    g_grupo_antes    = -1;
+
+    g_itens.ages_tela          = HUD_AGES_TELA_PADRAO;
+    g_itens.ages_pausa         = 0;
+    g_itens.ages_pausa_sel     = 0;
+    g_itens.ages_confirma_sair = 0;
+    g_itens.ages_cfg           = 0;
+    g_itens.ages_cfg_sel       = 0;
+    g_itens.ages_anel_ativo    = -1;
+    g_itens.ages_espada_nivel  = -1;
+    g_itens.ages_escudo_nivel  = -1;
+    g_itens.ages_essencias     = -1;
+    g_itens.ages_heart_pieces  = -1;
+    memset(&g_hud_st, 0, sizeof(g_hud_st));
+
+    g_ar = g_aw;
+    hud_splash_baixo(g_hud_px, BOT_W, BOT_H, HUD_SPLASH_PARADO_MS);
+    gb_platform_show_hud(g_hud_px);
+}
+
+/* QUIT do ALBW: volta ao titulo sem salvar. O save de verdade e o do jogo
+ * (START+SELECT ou o weathercock); o QUIT so reinicia a maquina do GBC. */
+static void ages_volta_titulo(GBContext* ctx)
+{
+    boot_log("ages: QUIT sem salvar, volta ao titulo");
+
+    if (ctx) {
+        gb_context_reset(ctx, true);
+        /* O reset nao limpa o WRAM: sem isto o portao le o 2 da partida
+         * anterior e reabre o painel no lugar da triforce. */
+        oracle_write_estado_jogo(ctx, 0);
+    }
+
+    ages_entra_titulo();
+    gspWaitForVBlank();
+    gspWaitForVBlank();
+}
+
+static void ages_cfg_aplica(int linha, int botao)
+{
+    g_itens.ages_cfg_sel = linha;
+
+    if (linha == 0) {
+        const int lang = botao ? HUD_LANG_PT : HUD_LANG_EN;
+        if (hud_lang_get() != lang) {
+            hud_idioma_troca(lang);
+            boot_log("ages: idioma %s", hud_lang_code(lang));
+        }
+    } else if (linha == 1) {
+        const int quer = (botao == 0);
+        if ((g_aos_on ? 1 : 0) != quer) {
+            audio_toggle_quality();
+            boot_log("ages: audio %s", quer ? "ON" : "OFF");
+        }
+    } else {
+        const int quer = (botao == 0);
+        if ((g_pan_on ? 1 : 0) != quer) {
+            audio_toggle_pan();
+            boot_log("ages: panorama %s", quer ? "ON" : "OFF");
+        }
+    }
+}
+
+/* A alterna o valor da linha atual: lingua, audio ou panorama. */
+static void ages_cfg_toggle(int linha)
+{
+    int alvo;
+
+    if (linha == 0)
+        alvo = (hud_lang_get() == HUD_LANG_EN) ? 1 : 0;
+    else if (linha == 1)
+        alvo = g_aos_on ? 1 : 0;
+    else
+        alvo = g_pan_on ? 1 : 0;
+
+    ages_cfg_aplica(linha, alvo);
+}
+
+/* Troca o item do slot selecionado com o item do botao, como o @equipItem
+ * original: o que estava no botao volta para a grade. O caso especial da
+ * Biggoron (que ocupa dois slots) nao esta implementado. */
+static int ages_equipa_item(int botao)
+{
+    int sel, id, atual;
+
+    if (!g_ctx || !g_itens.slot_valido) return 0;
+    sel = g_itens.selecionado;
+    if (sel < 0 || sel >= HUD_ITENS_SLOTS) return 0;
+
+    id = g_itens.slot[sel];
+    if (id <= 0) return 0;
+
+    atual = botao ? g_itens.item_b : g_itens.item_a;
+    if (atual == id) return 1;   /* ja esta no botao: nada a fazer */
+
+    if (!oracle_write_item_slot(g_ctx, sel, atual) ||
+        !(botao ? oracle_write_item_b(g_ctx, id) : oracle_write_item_a(g_ctx, id))) {
+        boot_log("ages: falha ao equipar item %02X no botao %s", (unsigned)id,
+                 botao ? "B" : "A");
+        return 0;
+    }
+    boot_log("ages: item %02X no botao %s, slot %d recebe %02X",
+             (unsigned)id, botao ? "B" : "A", sel, (unsigned)atual);
+    itens_atualiza();
+    return 1;
+}
+
+/* Lista os aneis obtidos em ordem de id (0..63). Devolve a quantidade. */
+static int ages_lista_aneis(int ids[64])
+{
+    int n = 0;
+
+    for (int id = 0; id < 64; ++id) {
+        if (g_itens.ages_obtidos[id >> 3] & (1u << (id & 7)))
+            ids[n++] = id;
+    }
+    return n;
+}
+
+/* Equipa (ou tira, se ja for o ativo) o anel de indice idx na lista de
+ * obtidos. Se o anel ja estiver na caixa, ativa a posicao dele; senao ocupa a
+ * primeira posicao vazia e, com a caixa cheia, troca o anel ativo (ou a
+ * posicao 0, se nao houver ativo). wActiveRing recebe o ID, nao a posicao. */
+static int ages_equipa_anel_idx(int idx)
+{
+    int ids[64];
+    int n, id, pos = -1, vazia = -1;
+
+    if (!g_ctx) return 0;
+    n = ages_lista_aneis(ids);
+    if (idx < 0 || idx >= n) return 0;
+    id = ids[idx];
+
+    if (g_itens.ages_anel_ativo == id) {
+        if (!oracle_write_ring_active(g_ctx, -1)) return 0;
+        boot_log("ages: anel %02X desequipado", (unsigned)id);
+        itens_atualiza();
+        return 1;
+    }
+
+    for (int i = 0; i < ORACLE_ANEIS_CAIXA_N; ++i) {
+        if (g_itens.ages_caixa[i] == id) { pos = i; break; }
+        if (g_itens.ages_caixa[i] < 0 && vazia < 0) vazia = i;
+    }
+    if (pos < 0) {
+        if (vazia >= 0) {
+            pos = vazia;
+        } else {
+            pos = 0;
+            for (int i = 0; i < ORACLE_ANEIS_CAIXA_N; ++i) {
+                if (g_itens.ages_caixa[i] >= 0 &&
+                    g_itens.ages_caixa[i] == g_itens.ages_anel_ativo) {
+                    pos = i;
+                    break;
+                }
+            }
+        }
+        if (!oracle_write_ring_box(g_ctx, pos, id)) return 0;
+    }
+    if (!oracle_write_ring_active(g_ctx, id)) return 0;
+    boot_log("ages: anel %02X ativo na caixa %d", (unsigned)id, pos);
+    itens_atualiza();
+    return 1;
+}
+
+/* Toque numa posicao da caixa: alterna o anel dali (tira se ja for o ativo). */
+static int ages_ativa_caixa(int pos)
+{
+    int id;
+
+    if (!g_ctx || pos < 0 || pos >= ORACLE_ANEIS_CAIXA_N) return 0;
+    id = g_itens.ages_caixa[pos];
+    if (id < 0 || id >= 64) return 0;
+
+    if (g_itens.ages_anel_ativo == id) {
+        oracle_write_ring_active(g_ctx, -1);
+        boot_log("ages: anel %02X desequipado (caixa %d)", (unsigned)id, pos);
+    } else {
+        oracle_write_ring_active(g_ctx, id);
+        boot_log("ages: anel %02X ativo na caixa %d (toque)", (unsigned)id, pos);
+    }
+    itens_atualiza();
+    return 1;
+}
+
+static int ages_sem_anel(void)
+{
+    if (!g_ctx) return 0;
+    oracle_write_ring_active(g_ctx, -1);
+    boot_log("ages: sem anel (ativo FF por escolha no HUD)");
+    itens_atualiza();
+    return 1;
+}
+
+/* Fecha o menu de aneis como o @bPressed original (code__bank2.s:9830): se o
+ * ID em wActiveRing nao esta em nenhuma das 5 posicoes de wRingBoxContents, o
+ * jogo grava $FF. E assim que o save antigo com ativo 0 (Friendship, fora da
+ * caixa) se limpa ao sair do menu; no boot o original nao saneia nada, entao
+ * tambem nao saneamos ao abrir. Bit 6 (desligado) e lixo acima de 63 nao sao
+ * equipados pelo HUD e ficam como estao, como o jogo os ignora. */
+static void ages_valida_anel_ativo(GBContext* ctx)
+{
+    oracle_aneis_t r;
+    int i, achou = 0;
+
+    if (!ctx) return;
+    oracle_read_rings(ctx, &r);
+    if (r.ativo < 0) return;
+    for (i = 0; i < ORACLE_ANEIS_CAIXA_N; ++i) {
+        if (r.caixa[i] == r.ativo) {
+            achou = 1;
+            break;
+        }
+    }
+    if (achou) return;
+    oracle_write_ring_active(ctx, -1);
+    boot_log("ages: anel ativo %02X fora da caixa: limpa para FF como o B original",
+             (unsigned)r.ativo);
+    itens_atualiza();
+}
+
+/* O @bPressed original roda ao sair do menu de aneis, e nao ao sair da pausa
+ * nem das outras telas. No HUD novo, a tela de aneis e a aba RINGS: a limpeza
+ * acontece quando o jogador a deixa (fecha o menu, volta para ITENS ou toca em
+ * MAPA), nunca por abrir e fechar a pausa ou a tela de itens. */
+static void ages_sai_aneis(GBContext* ctx)
+{
+    if (g_itens.ages_tela == HUD_AGES_ANEIS)
+        ages_valida_anel_ativo(ctx);
+}
+
+/* Os dois botoes de ombro do Ages. O padrao segue o desenho do rodape: L e a
+ * tela da esquerda (GEAR) e R a da direita (ITEMS). Alguns aparelhos entregam
+ * os dois bits trocados (o botao impresso L chega como KEY_R); neles o
+ * hud.cfg liga lr_swap=1 e a troca fica so na entrada do port, sem mexer no
+ * rodape, no toque nem no L+R que despeja o log. */
+static uint32_t idade_tecla_esq(void)
+{
+    return g_lr_swap ? KEY_R : KEY_L;
+}
+
+static uint32_t idade_tecla_dir(void)
+{
+    return g_lr_swap ? KEY_L : KEY_R;
+}
+
+/* Nome do que o HID entregou, nao do botao que o jogador acha que apertou:
+ * e justamente essa diferenca que o log precisa mostrar. */
+static const char* idade_nome_lr(uint32_t bits)
+{
+    bits &= KEY_L | KEY_R;
+    if (bits == (KEY_L | KEY_R)) return "L+R";
+    if (bits & KEY_L) return "L";
+    if (bits & KEY_R) return "R";
+    return "-";
+}
+
+static void ages_pausa_abre(void)
+{
+    g_idade_teclas_ignorar    = KEY_START | KEY_SELECT;
+    g_itens.ages_pausa         = 1;
+    g_itens.ages_pausa_sel     = 0;
+    g_itens.ages_confirma_sair = 0;
+    g_ar = g_aw;
+    boot_log("ages: pausa aberta");
+}
+
+/* Pausa do Ages. Devolve 1 = SAIR confirmado (ja voltou ao titulo), 0 =
+ * fechou, -1 = saida do app. */
+static int ages_pausa_roda(GBContext* ctx)
+{
+    int dirty = 1;
+
+    while (1) {
+        uint32_t down;
+        int indice = -1;
+        hud_ages_alvo_t alvo;
+
+        if (dirty) {
+            ages_desenha_agora();
+            dirty = 0;
+        }
+        gspWaitForVBlank();
+        if (!aptMainLoop()) {
+            g_itens.ages_pausa = 0;
+            return -1;
+        }
+        hidScanInput();
+        down = hidKeysDown();
+
+        /* O menu de salvar/sair original e aberto por START+SELECT no jogo,
+         * nao dentro da pausa: aqui START so fecha a pausa. Com a pausa aberta
+         * o jogo esta parado, entao o combo nao teria efeito mesmo. */
+        if (down & KEY_START) {
+            g_itens.ages_pausa = 0;
+            g_itens.ages_confirma_sair = 0;
+            g_hud_forcar = 1;
+            return 0;
+        }
+        if (down & KEY_B) {
+            if (g_itens.ages_confirma_sair) {
+                g_itens.ages_confirma_sair = 0;
+            } else {
+                g_itens.ages_pausa = 0;
+                g_hud_forcar = 1;
+                return 0;
+            }
+            dirty = 1;
+            continue;
+        }
+        if (down & KEY_A) {
+            if (g_itens.ages_confirma_sair) {
+                g_itens.ages_pausa = 0;
+                ages_volta_titulo(ctx);
+                return 1;
+            }
+            if (g_itens.ages_pausa_sel == 1) {
+                g_itens.ages_confirma_sair = 1;
+            } else {
+                g_itens.ages_pausa = 0;
+                g_hud_forcar = 1;
+                return 0;
+            }
+            dirty = 1;
+            continue;
+        }
+        if ((down & KEY_DUP) || (down & KEY_DDOWN)) {
+            g_itens.ages_pausa_sel = g_itens.ages_pausa_sel ? 0 : 1;
+            g_itens.ages_confirma_sair = 0;
+            dirty = 1;
+            continue;
+        }
+        if (down & KEY_TOUCH) {
+            touchPosition t;
+
+            hidTouchRead(&t);
+            alvo = hud_ages_hit(&g_itens, t.px, t.py, &indice);
+            if (alvo == HUD_AGES_ALVO_PAUSA_CONT) {
+                if (g_itens.ages_confirma_sair) {
+                    g_itens.ages_confirma_sair = 0;
+                } else {
+                    g_itens.ages_pausa = 0;
+                    g_hud_forcar = 1;
+                    return 0;
+                }
+            } else if (alvo == HUD_AGES_ALVO_PAUSA_SAIR) {
+                if (!g_itens.ages_confirma_sair) {
+                    g_itens.ages_pausa_sel = 1;
+                    g_itens.ages_confirma_sair = 1;
+                } else {
+                    g_itens.ages_pausa = 0;
+                    ages_volta_titulo(ctx);
+                    return 1;
+                }
+            }
+            dirty = 1;
+        }
+    }
+}
+
+/* Deixa a selecao da tela de aneis no anel equipado quando ele esta na lista de
+ * obtidos. Sem isso a tela abria sempre no primeiro anel, e o nome com "ATIVO"
+ * so aparecia depois de o jogador achar o anel certo andando pela grade. Se o
+ * anel ativo nao esta entre os obtidos (save antigo ou estado inconsistente),
+ * a selecao fica onde estava. */
+static void ages_aneis_foca_ativo(void)
+{
+    const int ativo = g_itens.ages_anel_ativo;
+    int idx = 0;
+
+    if (ativo < 0 || ativo >= 64) return;
+    for (int id = 0; id < 64; ++id) {
+        if (!(g_itens.ages_obtidos[id / 8] & (uint8_t)(1u << (id % 8))))
+            continue;
+        if (id == ativo) {
+            g_itens.ages_anel_sel = idx;
+            return;
+        }
+        ++idx;
+    }
+}
+
+/* Menu de itens/aneis do Ages. Devolve 1 = o jogador pediu QUIT (ja voltou ao
+ * titulo), 0 = fechou, -1 = saida do app. */
+static int ages_menu_roda(GBContext* ctx, int tela_inicial)
+{
+    int dirty = 1;
+    int ret = 0;
+    int saiu = 0;
+
+    g_idade_teclas_ignorar = KEY_START | KEY_SELECT;
+
+    /* O menu pode abrir entre dois ticks do HUD; le o WRAM agora para o log, a
+     * selecao e o primeiro desenho partirem do mesmo retrato. */
+    itens_atualiza();
+    if (tela_inicial == HUD_AGES_ANEIS) ages_aneis_foca_ativo();
+
+    boot_log("aneis: tela %d ativo %d total %d caixa %d,%d,%d,%d,%d obt %02X%02X%02X%02X%02X%02X%02X%02X",
+             tela_inicial, g_itens.ages_anel_ativo, g_itens.ages_total_aneis,
+             g_itens.ages_caixa[0], g_itens.ages_caixa[1],
+             g_itens.ages_caixa[2], g_itens.ages_caixa[3],
+             g_itens.ages_caixa[4],
+             g_itens.ages_obtidos[0], g_itens.ages_obtidos[1],
+             g_itens.ages_obtidos[2], g_itens.ages_obtidos[3],
+             g_itens.ages_obtidos[4], g_itens.ages_obtidos[5],
+             g_itens.ages_obtidos[6], g_itens.ages_obtidos[7]);
+    boot_log("gear: A %d B %d espada %d escudo %d ess %d pecas %d",
+             g_itens.item_a, g_itens.item_b, g_itens.ages_espada_nivel,
+             g_itens.ages_escudo_nivel, g_itens.ages_essencias,
+             g_itens.ages_heart_pieces);
+
+    g_itens.ages_tela    = tela_inicial;
+    g_itens.ages_cfg     = 0;
+    g_itens.ages_cfg_sel = 0;
+    g_ar = g_aw;
+
+    while (!saiu) {
+        uint32_t down;
+        int indice = -1;
+        hud_ages_alvo_t alvo;
+
+        if (dirty) {
+            ages_desenha_agora();
+            dirty = 0;
+        }
+        gspWaitForVBlank();
+        if (!aptMainLoop()) {
+            ret = -1;
+            break;
+        }
+        hidScanInput();
+        down = hidKeysDown();
+
+        /* Start, dentro do menu, abre a pausa. O START+SELECT do jogo so vale
+         * com o menu fechado, no jogo; aqui Start e o botao da pausa. */
+        if (down & KEY_START) {
+            int r;
+
+            ages_pausa_abre();
+            r = ages_pausa_roda(ctx);
+            if (r == 1) {
+                ret = 1;
+                saiu = 1;
+            } else if (r < 0) {
+                ret = -1;
+                saiu = 1;
+            } else {
+                dirty = 1;
+            }
+            continue;
+        }
+
+        if (down & KEY_B) {
+            if (g_itens.ages_cfg) {
+                g_itens.ages_cfg = 0;
+                dirty = 1;
+                continue;
+            }
+            ages_sai_aneis(ctx);
+            break;
+        }
+
+        if (down & KEY_SELECT) {
+            if (g_itens.ages_cfg) {
+                g_itens.ages_cfg = 0;
+            } else if (g_itens.ages_tela == HUD_AGES_ANEIS) {
+                ages_sai_aneis(ctx);
+                g_itens.ages_tela = HUD_AGES_ITENS;
+            } else if (g_itens.ages_tela == HUD_AGES_ITENS) {
+                g_itens.ages_tela = HUD_AGES_ANEIS;
+                ages_aneis_foca_ativo();
+            } else {
+                break;
+            }
+            dirty = 1;
+            continue;
+        }
+
+        /* L e R sao atalhos para as duas telas irmas: L abre GEAR (a
+         * esquerda), R abre ITEMS (a direita), salvo lr_swap no hud.cfg.
+         * RINGS e uma subpagina de ITEMS, entao SELECT alterna ITEMS/RINGS.
+         * O menu so fecha com B, SELECT fora de ITEMS/RINGS, ou START pausa.
+         * MAPA tem botao proprio na faixa de cima e e uma tela do menu, nao o
+         * destino do fechamento. */
+        if (down & idade_tecla_dir()) {
+            boot_log("tecla: L/R menu %04X (%s) -> ITEMS (swap %d)",
+                     (unsigned)(down & (KEY_L | KEY_R)), idade_nome_lr(down),
+                     g_lr_swap);
+            if (g_itens.ages_tela != HUD_AGES_ITENS) {
+                ages_sai_aneis(ctx);
+                g_itens.ages_tela = HUD_AGES_ITENS;
+                g_itens.ages_cfg = 0;
+                dirty = 1;
+            }
+            continue;
+        }
+        if (down & idade_tecla_esq()) {
+            boot_log("tecla: L/R menu %04X (%s) -> GEAR (swap %d)",
+                     (unsigned)(down & (KEY_L | KEY_R)), idade_nome_lr(down),
+                     g_lr_swap);
+            if (g_itens.ages_tela != HUD_AGES_GEAR) {
+                ages_sai_aneis(ctx);
+                g_itens.ages_tela = HUD_AGES_GEAR;
+                g_itens.ages_cfg = 0;
+                dirty = 1;
+            }
+            continue;
+        }
+
+        /* Toque: barra, botoes de topo, e o conteudo da tela atual. */
+        if (down & KEY_TOUCH) {
+            touchPosition t;
+
+            hidTouchRead(&t);
+            alvo = hud_ages_hit(&g_itens, t.px, t.py, &indice);
+            if (alvo == HUD_AGES_ALVO_NENHUM) {
+                /* nada */
+            } else if (alvo == HUD_AGES_ALVO_MAPA) {
+                ages_sai_aneis(ctx);
+                g_itens.ages_tela = HUD_AGES_MAPA;
+                g_itens.ages_cfg = 0;
+                dirty = 1;
+                continue;
+            } else if (alvo == HUD_AGES_ALVO_ABA_GEAR) {
+                if (g_itens.ages_tela != HUD_AGES_GEAR) {
+                    ages_sai_aneis(ctx);
+                    g_itens.ages_tela = HUD_AGES_GEAR;
+                    g_itens.ages_cfg = 0;
+                    dirty = 1;
+                }
+                continue;
+            } else if (alvo == HUD_AGES_ALVO_ABA_ITENS) {
+                if (g_itens.ages_tela != HUD_AGES_ITENS) {
+                    ages_sai_aneis(ctx);
+                    g_itens.ages_tela = HUD_AGES_ITENS;
+                    g_itens.ages_cfg = 0;
+                    dirty = 1;
+                }
+                continue;
+            } else if (alvo == HUD_AGES_ALVO_SUBPAGINA) {
+                if (g_itens.ages_tela == HUD_AGES_ITENS) {
+                    g_itens.ages_tela = HUD_AGES_ANEIS;
+                    g_itens.ages_cfg = 0;
+                    ages_aneis_foca_ativo();
+                } else if (g_itens.ages_tela == HUD_AGES_ANEIS) {
+                    ages_sai_aneis(ctx);
+                    g_itens.ages_tela = HUD_AGES_ITENS;
+                    g_itens.ages_cfg = 0;
+                }
+                dirty = 1;
+                continue;
+            } else if (alvo == HUD_AGES_ALVO_CFG) {
+                g_itens.ages_cfg = g_itens.ages_cfg ? 0 : 1;
+                if (g_itens.ages_cfg) g_itens.ages_cfg_sel = 0;
+                dirty = 1;
+                continue;
+            } else if (g_itens.ages_cfg) {
+                if (alvo == HUD_AGES_ALVO_CFG_LANG) {
+                    g_itens.ages_cfg_sel = 0;
+                    ages_cfg_aplica(0, indice);
+                } else if (alvo == HUD_AGES_ALVO_CFG_AUDIO) {
+                    g_itens.ages_cfg_sel = 1;
+                    ages_cfg_aplica(1, indice);
+                } else if (alvo == HUD_AGES_ALVO_CFG_PAN) {
+                    g_itens.ages_cfg_sel = 2;
+                    ages_cfg_aplica(2, indice);
+                }
+                dirty = 1;
+                continue;
+            } else if (g_itens.ages_tela == HUD_AGES_ITENS) {
+                if (alvo == HUD_AGES_ALVO_SLOT) {
+                    g_itens.selecionado = indice;
+                } else if (alvo == HUD_AGES_ALVO_X) {
+                    ages_equipa_item(0);
+                } else if (alvo == HUD_AGES_ALVO_Y) {
+                    ages_equipa_item(1);
+                }
+                dirty = 1;
+                continue;
+            } else if (g_itens.ages_tela == HUD_AGES_ANEIS) {
+                if (alvo == HUD_AGES_ALVO_ANEL) {
+                    g_itens.ages_anel_sel = indice;
+                    ages_equipa_anel_idx(indice);
+                } else if (alvo == HUD_AGES_ALVO_ANEL_CAIXA) {
+                    ages_ativa_caixa(indice);
+                } else if (alvo == HUD_AGES_ALVO_SEM_ANEL) {
+                    ages_sem_anel();
+                } else if (alvo == HUD_AGES_ALVO_PAG_ANT) {
+                    if (g_itens.ages_anel_sel >= AGES_ANEIS_POR_PAG)
+                        g_itens.ages_anel_sel -= AGES_ANEIS_POR_PAG;
+                } else if (alvo == HUD_AGES_ALVO_PAG_PROX) {
+                    if (g_itens.ages_anel_sel + AGES_ANEIS_POR_PAG <
+                        g_itens.ages_total_aneis)
+                        g_itens.ages_anel_sel += AGES_ANEIS_POR_PAG;
+                }
+                dirty = 1;
+                continue;
+            }
+        }
+
+        if (g_itens.ages_cfg) {
+            const int linha = g_itens.ages_cfg_sel;
+
+            if ((down & KEY_DUP) && linha > 0) {
+                g_itens.ages_cfg_sel = linha - 1;
+                dirty = 1;
+                continue;
+            }
+            if ((down & KEY_DDOWN) && linha < 2) {
+                g_itens.ages_cfg_sel = linha + 1;
+                dirty = 1;
+                continue;
+            }
+            if ((down & KEY_DLEFT) || (down & KEY_DRIGHT)) {
+                ages_cfg_aplica(linha, (down & KEY_DLEFT) ? 0 : 1);
+                dirty = 1;
+                continue;
+            }
+            if (down & KEY_A) {
+                ages_cfg_toggle(linha);
+                dirty = 1;
+                continue;
+            }
+            continue;
+        }
+
+        if (g_itens.ages_tela == HUD_AGES_ITENS) {
+            int sel = g_itens.selecionado;
+
+            if (sel < 0 || sel >= HUD_ITENS_SLOTS) sel = 0;
+
+            if (down & KEY_DLEFT)  sel = (sel + HUD_ITENS_SLOTS - 1) % HUD_ITENS_SLOTS;
+            if (down & KEY_DRIGHT) sel = (sel + 1) % HUD_ITENS_SLOTS;
+            if (down & KEY_DUP)    sel = (sel + HUD_ITENS_SLOTS - 4) % HUD_ITENS_SLOTS;
+            if (down & KEY_DDOWN)  sel = (sel + 4) % HUD_ITENS_SLOTS;
+            g_itens.selecionado = sel;
+
+            if (down & (KEY_A | KEY_X)) ages_equipa_item(0);
+            if (down & KEY_Y)           ages_equipa_item(1);
+
+            if (down & (KEY_DLEFT | KEY_DRIGHT | KEY_DUP | KEY_DDOWN |
+                        KEY_A | KEY_X | KEY_Y))
+                dirty = 1;
+            continue;
+        }
+
+        if (g_itens.ages_tela == HUD_AGES_ANEIS) {
+            const int total = g_itens.ages_total_aneis;
+            int sel = g_itens.ages_anel_sel;
+
+            if (sel < 0 || sel >= total) sel = 0;
+
+            if (total > 0) {
+                if (down & KEY_DLEFT)  sel = (sel + total - 1) % total;
+                if (down & KEY_DRIGHT) sel = (sel + 1) % total;
+                if (down & KEY_DUP)
+                    sel = (sel + total - AGES_ANEIS_COLS) % total;
+                if (down & KEY_DDOWN)
+                    sel = (sel + AGES_ANEIS_COLS) % total;
+                g_itens.ages_anel_sel = sel;
+
+                if (down & KEY_A) ages_equipa_anel_idx(sel);
+                if (down & KEY_X) {
+                    if (sel >= AGES_ANEIS_POR_PAG)
+                        sel -= AGES_ANEIS_POR_PAG;
+                    g_itens.ages_anel_sel = sel;
+                }
+                if (down & KEY_Y) {
+                    if (sel + AGES_ANEIS_POR_PAG < total)
+                        sel += AGES_ANEIS_POR_PAG;
+                    g_itens.ages_anel_sel = sel;
+                }
+            }
+
+            if (down & (KEY_DLEFT | KEY_DRIGHT | KEY_DUP | KEY_DDOWN |
+                        KEY_A | KEY_X | KEY_Y))
+                dirty = 1;
+            continue;
+        }
+    }
+
+    g_itens.ages_cfg = 0;
+    if (ret == 0) g_itens.ages_tela = HUD_AGES_TELA_PADRAO;
+    if (ret == 0) g_itens.ages_pausa = 0;
+    g_hud_forcar = 1;
+    return ret;
+}
+
 /* --- Input -------------------------------------------------------------- */
 
 bool gb_platform_poll_events(GBContext* ctx)
 {
-    (void)ctx;
     /* Chegamos aqui logo depois de gb_run_frame: o intervalo desde o fim do
      * vsync anterior e o custo de CPU+PPU do GBC. */
     if (g_marco_fim_vsync) {
@@ -1888,6 +2985,7 @@ bool gb_platform_poll_events(GBContext* ctx)
 
     hidScanInput();
     uint32_t k = hidKeysHeld();
+    uint32_t down = hidKeysDown();
 
     /* Painel de log na tela de baixo: o primeiro toque ou tecla fecha, e essa
      * entrada nao vai para o jogo (senao o A que fecha o painel tambem pula
@@ -1901,9 +2999,12 @@ bool gb_platform_poll_events(GBContext* ctx)
         return true;
     }
 
-    /* Y alterna o filtro de audio (A/B) e mostra o estado no rodape do HUD. */
-    if (hidKeysDown() & KEY_Y) audio_toggle_quality();
-    if (hidKeysDown() & KEY_X) audio_toggle_pan();
+#if ORACLE_JOGO
+    /* Seasons: Y alterna o filtro de audio (A/B) e X o panorama, como antes.
+     * No Ages isso mora na tela de configuracao dos aneis (Select la). */
+    if (down & KEY_Y) audio_toggle_quality();
+    if (down & KEY_X) audio_toggle_pan();
+#endif
 
     /* Diagnostico de artefato de tela: a troca de sala so vai para o log, sem
      * despejar quadros no cartao. A varredura automatica custa 16 quadros de
@@ -1929,15 +3030,18 @@ bool gb_platform_poll_events(GBContext* ctx)
      * gravacao quando as duas teclas sobem, entao da para repetir a vontade.
      * O mesmo L+R manda o log para o cartao: durante o jogo o log so vive na
      * RAM, e esta e a tecla para guardar o que ja aconteceu (o shutdown tambem
-     * grava). O custo de cartao aqui (6 a 16 ms, um VBlank) e escolha de quem
-     * apertou, e nao de um relogio. */
+     * grava). O despejo do log custa 6 a 16 ms, um VBlank; os 12 quadros de
+     * sdmc:/gbrt-dump/ sao outro custo, muito maior (no Azahar de 16/12/2026 o
+     * pior quadro do bloco com L+R foi 133819 us, com cpu 75338 e desenho
+     * 50166, enquanto `sd: despejo` mediu 185 us so do texto). O custo e
+     * escolha de quem apertou, e nao de um relogio. */
     if ((k & (KEY_L | KEY_R)) == (KEY_L | KEY_R)) {
         if (!g_dump_pediu) {
             g_dump_pediu = 1;
             gbrt_dump_pedido = 12;
             g_painel_restam = 12;
             boot_log("despejo: gravando 12 quadros e o log");
-#if defined(GBRT_PPU_TIME) && !defined(GBRT_PROFILE)
+#if (defined(GBRT_PPU_TIME) || defined(GBRT_LENTO)) && !defined(GBRT_PROFILE)
             sd_mede_despejo();
 #else
             boot_log_despeja();
@@ -1947,30 +3051,135 @@ bool gb_platform_poll_events(GBContext* ctx)
         g_dump_pediu = 0;
     }
 
-    /* Abertura: a tecla que tira a tela de baixo da triforce e a que escolhe o
-     * arquivo no seletor do jogo, e ela so conta se a RAM ja estiver plausivel
-     * (ver o portao em hud_tick). Registrada aqui porque este e o unico ponto
-     * que chama hidScanInput por quadro: um segundo scan dentro do hud_tick
-     * comeria a borda de descida da tecla antes do jogo ler. */
-    if (g_baixo_triforce &&
-        (hidKeysDown() & (KEY_A | KEY_B | KEY_X | KEY_Y | KEY_START | KEY_SELECT))) {
-        g_tecla_ms = osGetTime();
-    }
-
-    /* Tela de baixo: toque escolhe aba/slot e equipa; L e R trocam de aba.
-     * Com a triforce na tela de baixo nao ha menu visivel para mexer, entao a
-     * entrada do painel fica parada: nada de trocar item as cegas. */
+#if ORACLE_JOGO
+    /* Seasons: tela de baixo antiga. Toque escolhe aba/slot e equipa; L e R
+     * trocam de aba. Com a triforce na tela de baixo nao ha menu visivel para
+     * mexer, entao a entrada do painel fica parada. */
     if (!g_baixo_triforce) {
-        if (hidKeysDown() & KEY_TOUCH) toque_processa();
-        if (hidKeysDown() & KEY_R) {
+        if (down & KEY_TOUCH) toque_processa();
+        if (down & KEY_R) {
             g_itens.aba = (g_itens.aba + 1) % HUD_ABA_TOTAL;
             g_hud_forcar = 1;
         }
-        if (hidKeysDown() & KEY_L) {
+        if (down & KEY_L) {
             g_itens.aba = (g_itens.aba + HUD_ABA_TOTAL - 1) % HUD_ABA_TOTAL;
             g_hud_forcar = 1;
         }
     }
+#else
+    /* Ages: Start abre a pausa; Select/R abrem itens; L abre GEAR; o toque
+     * nos botoes do rodape (GEAR/ITEMS), no botao MAPA e no botao de subpagina
+     * RINGS abre o menu na tela correspondente. Com a triforce na tela de baixo
+     * ou com o menu de salvar/sair do proprio jogo aberto, nada e sequestrado:
+     * a entrada vai inteira para o jogo. */
+    if (g_idade_teclas_ignorar) {
+        const uint32_t presas = k & g_idade_teclas_ignorar;
+
+        g_idade_teclas_ignorar = presas;
+        k &= ~presas;
+        down &= ~presas;
+        if (presas) {
+            const uint32_t novas = presas & ~g_idade_teclas_avisadas;
+
+            if (novas)
+                boot_log("ages: Start/Select segurados depois do menu: ignora ate soltar (%04X)",
+                         (unsigned)novas);
+            g_idade_teclas_avisadas |= novas;
+        } else {
+            g_idade_teclas_avisadas = 0;
+        }
+    }
+    if (!g_baixo_triforce && !oracle_menu_original_aberto(ctx)) {
+        const int segura_start  = (k & KEY_START) != 0;
+        const int segura_select = (k & KEY_SELECT) != 0;
+        int abriu = 0;
+
+        /* Start sozinho: a pausa abre quando a tecla solta. Assim o combo
+         * START+SELECT (menu de salvar do jogo) passa inteiro, sem abrir a
+         * pausa no meio. */
+        if (g_idade_start_pend) {
+            if (segura_start && segura_select) {
+                g_idade_start_pend = 0;   /* combo: segue para o jogo */
+                boot_log("ages: combo START+SELECT com Start pendente");
+            } else if (!segura_start) {
+                int r;
+
+                g_idade_start_pend = 0;
+                g_joypad_buttons = 0xFF;
+                g_joypad_dpad    = 0xFF;
+                ages_pausa_abre();
+                r = ages_pausa_roda(ctx);
+                if (r < 0) return false;
+                return true;
+            }
+        }
+
+        if (!g_idade_start_pend) {
+            if ((down & (KEY_START | KEY_SELECT)) == (KEY_START | KEY_SELECT)) {
+                /* START+SELECT: o jogo abre o menu de salvar/sair original. */
+                boot_log("ages: combo START+SELECT repassado ao jogo");
+            } else if (down & KEY_SELECT) {
+                if (!segura_start) {
+                    g_joypad_buttons = 0xFF;
+                    g_joypad_dpad    = 0xFF;
+                    abriu = 1;
+                    if (ages_menu_roda(ctx, HUD_AGES_ITENS) < 0) return false;
+                }
+            } else if (down & KEY_START) {
+                g_idade_start_pend = 1;
+            } else if ((down & idade_tecla_dir()) && !(k & idade_tecla_esq())) {
+                boot_log("tecla: L/R jogo %04X (%s) -> ITEMS (swap %d)",
+                         (unsigned)(down & (KEY_L | KEY_R)),
+                         idade_nome_lr(down), g_lr_swap);
+                g_joypad_buttons = 0xFF;
+                g_joypad_dpad    = 0xFF;
+                abriu = 1;
+                if (ages_menu_roda(ctx, HUD_AGES_ITENS) < 0) return false;
+            } else if ((down & idade_tecla_esq()) && !(k & idade_tecla_dir())) {
+                boot_log("tecla: L/R jogo %04X (%s) -> GEAR (swap %d)",
+                         (unsigned)(down & (KEY_L | KEY_R)),
+                         idade_nome_lr(down), g_lr_swap);
+                g_joypad_buttons = 0xFF;
+                g_joypad_dpad    = 0xFF;
+                abriu = 1;
+                if (ages_menu_roda(ctx, HUD_AGES_GEAR) < 0) return false;
+            } else if (down & KEY_TOUCH) {
+                touchPosition t;
+                int idx = -1;
+                hud_ages_alvo_t alvo;
+
+                hidTouchRead(&t);
+                alvo = hud_ages_hit(&g_itens, t.px, t.py, &idx);
+                /* MAPA, GEAR, ITEMS e a subpagina RINGS aparecem na tela de
+                 * baixo mesmo com o menu fechado; o toque abre o menu ja na
+                 * tela correspondente. */
+                if (alvo == HUD_AGES_ALVO_ABA_GEAR ||
+                    alvo == HUD_AGES_ALVO_ABA_ITENS ||
+                    alvo == HUD_AGES_ALVO_SUBPAGINA ||
+                    alvo == HUD_AGES_ALVO_MAPA) {
+                    int nova_tela = HUD_AGES_ITENS;
+
+                    if (alvo == HUD_AGES_ALVO_ABA_GEAR)
+                        nova_tela = HUD_AGES_GEAR;
+                    else if (alvo == HUD_AGES_ALVO_SUBPAGINA)
+                        nova_tela = HUD_AGES_ANEIS;
+                    else if (alvo == HUD_AGES_ALVO_MAPA)
+                        nova_tela = HUD_AGES_MAPA;
+                    g_joypad_buttons = 0xFF;
+                    g_joypad_dpad    = 0xFF;
+                    abriu = 1;
+                    if (ages_menu_roda(ctx, nova_tela) < 0) return false;
+                }
+            }
+        }
+
+        if (abriu) return true;
+
+        /* Enquanto o Start esta sozinho, o jogo nao ve Start: o combo ainda
+         * pode virar START+SELECT e a pausa so abre na soltura. */
+        if (g_idade_start_pend) k &= ~KEY_START;
+    }
+#endif
 
     uint8_t btns = 0xFF, dpad = 0xFF;
 
@@ -2090,8 +3299,12 @@ static void perf_marco(void)
                  us_tique(g_p_bg) / q, us_tique(g_p_spr) / q,
                  (us_tique(g_p_bg) + us_tique(g_p_spr)) / q,
                  us_tique(g_f_cpu) / q);
+#endif
+#if (defined(GBRT_PPU_TIME) || defined(GBRT_LENTO)) && !defined(GBRT_PROFILE)
         boot_log("lento: %u quadros acima de %u us no bloco, pior %u us",
                  g_lento_n, LENTO_TOTAL_US, g_lento_pior);
+#endif
+#if defined(GBRT_PPU_TIME) && !defined(GBRT_PROFILE)
         /* O caminho lento do runtime. Se as instrucoes interpretadas passarem de
          * uns 5% do total, o engasgo e buraco do recompilador: o conserto e gerar
          * codigo para esses enderecos, nao micro-otimizar o que ja e recompilado. */
@@ -2109,6 +3322,8 @@ static void perf_marco(void)
             boot_log("interp entra: %s", linha);
             g_interp_n = 0;
         }
+#endif
+#if (defined(GBRT_PPU_TIME) || defined(GBRT_LENTO)) && !defined(GBRT_PROFILE)
         /* As idas ao cartao SD: quantas por bloco, a media e a pior. Se a pior
          * passar de alguns milissegundos, o engasgo tem nome. */
         boot_log("sd: despejo %u (%u us de media, pior %u), save %u (%u us de media, pior %u)",
@@ -2154,7 +3369,7 @@ static void perf_marco(void)
     g_p_cpu = g_p_ppu = g_p_rgb = g_p_interp = g_p_recomp = 0;
     g_p_tick = g_p_loop = g_p_irq = g_p_halt = 0;
     g_p_bg = g_p_spr = 0;
-#if defined(GBRT_PPU_TIME) && !defined(GBRT_PROFILE)
+#if (defined(GBRT_PPU_TIME) || defined(GBRT_LENTO)) && !defined(GBRT_PROFILE)
     lento_zera();
 #endif
     t0 = osGetTime();
@@ -2174,6 +3389,26 @@ void gb_platform_vsync(void)
         g_f_resto += t_antes - g_ultimo_fim_render;
         g_ultimo_fim_render = 0;
     }
+
+#if !GBRT_BLIT_THREAD
+    /* A leitura e do lcdc do PPU, e nao de ctx->io[0x40]: o runtime espelha o
+     * LCDC no PPU e nao de volta no io, entao io[0x40] fica no valor inicial
+     * 0x91 mesmo depois de o jogo desligar o LCD. Como o laco chama isto em
+     * toda volta, inclusive nas que nao fecham quadro, e aqui que a tela de
+     * cima e apagada uma vez por intervalo com o LCD desligado. O primeiro
+     * quadro fechado religa o estado no caminho sincrono de render. */
+    if (g_ctx && g_ctx->ppu &&
+        !(((const GBPPU*)g_ctx->ppu)->lcdc & LCDC_LCD_ENABLE)) {
+        if (!g_topo_apagado && topo_apaga()) {
+            g_topo_apagado = 1;
+#if defined(GBRT_LENTO)
+            g_topo_apagado_desde = agora_tique();
+            boot_log("video: LCD desligado, tela de cima apagada");
+#endif
+        }
+    }
+#endif
+
     audio_update();
 
     uint64_t t_fase = agora_tique();
@@ -2187,7 +3422,7 @@ void gb_platform_vsync(void)
      * drop 0, 52% do quadro ocioso, e ainda assim a sensacao de lag era a mesma,
      * porque o problema era atraso de apresentacao e nao falta de desempenho. */
 
-#if defined(GBRT_PPU_TIME) && !defined(GBRT_PROFILE)
+#if (defined(GBRT_PPU_TIME) || defined(GBRT_LENTO)) && !defined(GBRT_PROFILE)
     checa_quadro_lento();        /* antes do marco, que zera as fases */
 #endif
     perf_marco();

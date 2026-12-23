@@ -96,6 +96,14 @@ if compila hud/hud_itens_anel_test.exe hud/hud.c hud/hud_ring_names.c hud/hud_it
     ( cd hud && ./hud_itens_anel_test.exe ) || falhou=1
 fi
 
+echo
+echo "=== teste da hierarquia do menu Ages (hud_ages_test) ==="
+if compila hud/hud_ages_test.exe hud/hud.c hud/hud_ring_names.c hud/hud_item_names.c \
+        hud/hud_ages.c hud/hud_ages_test.c hud/hud_item_icons.c hud/hud_ring_icons.c; then
+    ( cd hud && ./hud_ages_test.exe ) || falhou=1
+fi
+
+echo
 echo "=== teste da tela de abas (hud_itens_test) ==="
 if compila hud/hud_itens_test.exe hud/hud.c hud/hud_ring_names.c hud/hud_itens.c hud/hud_item_names.c \
         hud/hud_item_icons.c hud/hud_itens_test.c; then

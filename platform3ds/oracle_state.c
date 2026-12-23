@@ -38,6 +38,10 @@
 #define A_RUPEES_LO    0xC6A5   /* wRupees, BCD, 2 bytes */
 #define A_ITEM_A       0xC681   /* wInventoryA */
 #define A_ITEM_B       0xC680   /* wInventoryB */
+#define A_HEART_PIECES 0xC6A4   /* wNumHeartPieces */
+#define A_SHIELD_LEVEL 0xC6A9   /* wShieldLevel */
+#define A_SWORD_LEVEL  0xC6AC   /* wSwordLevel */
+#define A_ESSENCES     0xC6BB   /* wEssencesObtained, bitfield */
 #define A_RING_ACTIVE  0xC6C5   /* wActiveRing */
 #define A_ROOM         0xCC4C   /* wActiveRoom */
 #define A_GROUP        0xCC49   /* wActiveGroup */
@@ -57,6 +61,10 @@
 #define A_RUPEES_LO    0xC6AD   /* wRupees, BCD, 2 bytes */
 #define A_ITEM_A       0xC689   /* wInventoryA */
 #define A_ITEM_B       0xC688   /* wInventoryB */
+#define A_HEART_PIECES 0xC6AC   /* wNumHeartPieces */
+#define A_SHIELD_LEVEL 0xC6AF   /* wShieldLevel */
+#define A_SWORD_LEVEL  0xC6B2   /* wSwordLevel */
+#define A_ESSENCES     0xC6BF   /* wEssencesObtained, bitfield */
 #define A_RING_ACTIVE  0xC6CB   /* wActiveRing */
 #define A_ROOM         0xCC30   /* wActiveRoom */
 #define A_GROUP        0xCC2D   /* wActiveGroup */
@@ -71,13 +79,23 @@
 
 #endif
 
+/* wGameState em $C2EE: o mesmo endereco nos dois jogos (wram.s: wThreadStateBuffer
+ * + $e). A tabela de runGameLogic em bank1.s diz o que cada valor significa:
+ * 0 = initializeGame, 1 = loadingRoom, 2 = standardGameState, 3 =
+ * linkSummonedCutscene. Antes de escolher o arquivo o jogo ainda nao passou por
+ * initializeGame, entao o byte e 0 no logotipo e no seletor. */
+#define A_GAME_STATE   0xC2EE   /* wGameState */
+
 #define A_RINGS        0xC616   /* wRingsOwned, 8 bytes, 64 aneis */
 #define A_RINGS_LEN    8
 #define ORACLE_ANEIS_CAIXA 5    /* wRingBoxContents: 5 posicoes */
 
 /* wRingBoxContents: os aneis que estao na caixa, na ordem (5 bytes).
- * wActiveRing aponta para uma destas 5 posicoes, ou $FF quando nao ha anel.
- * Endereco conferido em include/wram.s:787-793, onde a convencao do arquivo e
+ * wActiveRing guarda o ID do anel equipado (0..63), ou $FF quando nao ha anel;
+ * bit 6 ligado desliga o anel temporariamente sem tirar o ID. O byte NAO e uma
+ * posicao da caixa: ringMenu_selectRing compara o ID ativo com box[posicao] e
+ * grava o ID escolhido em wActiveRing (code__bank2.s:4555-4567).
+ * Endereco conferido em include__wram.s:787-793, onde a convencao do arquivo e
  * "primeiro Ages, depois Seasons" (a mesma de wActiveGroup "! $cc2d/$cc49", ja
  * provada com o jogo rodando): caixa em $c6c6 (Ages) e $c6c0 (Seasons), anel
  * ativo em $c6cb (Ages) e $c6c5 (Seasons).
@@ -192,6 +210,145 @@ int oracle_write_item_b(GBContext* ctx, int id)
     if (!ctx || !ctx->wram) return 0;
     if (!id_valido(id)) return 0;
     ctx->wram[A_ITEM_B - 0xC000] = (uint8_t)id;
+    return 1;
+}
+
+/* --- GEAR (somente leitura) -------------------------------------------- */
+
+/* A tela GEAR nao tem acao de equipar: le o que ja esta equipado nos botoes,
+ * o nivel de espada/escudo e as pecas de coracao, e conta as essencias no
+ * bitfield de wEssencesObtained. O bitfield tem 8 bits para as 8 essencias;
+ * o jogo liga um bit por essencia (TREASURE_ESSENCE, acao $01). */
+int oracle_read_gear(GBContext* ctx, oracle_gear_t* g)
+{
+    int v;
+
+    if (!g) return 0;
+    g->item_a = -1;
+    g->item_b = -1;
+    g->espada_nivel = -1;
+    g->escudo_nivel = -1;
+    g->essencias = -1;
+    g->heart_pieces = -1;
+    if (!ctx || !ctx->wram) return 0;
+
+    v = (int)rd(ctx, A_ITEM_A);
+    g->item_a = id_valido(v) ? v : -1;
+    v = (int)rd(ctx, A_ITEM_B);
+    g->item_b = id_valido(v) ? v : -1;
+
+    /* Niveis sao 1..3 nos dois jogos (espada: madeira, nobre, mestre;
+     * escudo: madeira, ferro, espelho). Zero = ainda nao tem. Um valor maior
+     * que 3 so pode ser lixo de boot ou save de outra versao: nao vira "L9". */
+    v = (int)rd(ctx, A_SWORD_LEVEL);
+    g->espada_nivel = v <= 3 ? v : -1;
+    v = (int)rd(ctx, A_SHIELD_LEVEL);
+    g->escudo_nivel = v <= 3 ? v : -1;
+
+    /* wNumHeartPieces guarda 0..3 pecas; a quarta vira coracao e o contador
+     * volta a zero (textbox.s, @func de pecas de coracao). */
+    v = (int)rd(ctx, A_HEART_PIECES);
+    g->heart_pieces = v <= 3 ? v : -1;
+
+    v = (int)rd(ctx, A_ESSENCES);
+    g->essencias = 0;
+    for (int i = 0; i < 8; ++i)
+        g->essencias += (v >> i) & 1;
+
+    return 1;
+}
+
+/* --- ANEIS ------------------------------------------------------------- */
+
+static int contar_aneis(GBContext* ctx);
+
+int oracle_read_rings(GBContext* ctx, oracle_aneis_t* r)
+{
+    int validos = 0;
+
+    if (!r) return 0;
+    memset(r, 0, sizeof(*r));
+    r->ativo = -1;
+    if (!ctx || !ctx->wram) return 0;
+
+    for (int i = 0; i < ORACLE_ANEIS_CAIXA_N; ++i) {
+        const uint8_t v = rd(ctx, (uint16_t)(A_RING_BOX + i));
+        r->caixa[i] = v;
+        if (v == 0xFF || v < 64) ++validos;
+    }
+    for (int i = 0; i < A_RINGS_LEN; ++i)
+        r->obtidos[i] = rd(ctx, (uint16_t)(A_RINGS + i));
+    r->total = contar_aneis(ctx);
+
+    {
+        /* wActiveRing guarda o ID do anel (0..63), nao a posicao na caixa.
+         * Bit 6 ligado = anel temporariamente desligado; nesse estado o jogo
+         * nao o trata como equipado (o E some e os efeitos param). */
+        const int id = (int)rd(ctx, A_RING_ACTIVE);
+        if (id < 64)
+            r->ativo = id;
+    }
+    return validos == ORACLE_ANEIS_CAIXA_N ? 1 : 0;
+}
+
+int oracle_write_ring_box(GBContext* ctx, int pos, int id)
+{
+    if (!ctx || !ctx->wram) return 0;
+    if (pos < 0 || pos >= ORACLE_ANEIS_CAIXA_N) return 0;
+    if (id != 0xFF && (id < 0 || id >= 64)) return 0;
+    ctx->wram[(A_RING_BOX - 0xC000) + pos] = (uint8_t)id;
+    return 1;
+}
+
+int oracle_write_ring_active(GBContext* ctx, int id)
+{
+    if (!ctx || !ctx->wram) return 0;
+    if (id == -1) {
+        ctx->wram[A_RING_ACTIVE - 0xC000] = 0xFF;
+        return 1;
+    }
+    if (id < 0 || id >= 64) return 0;
+    ctx->wram[A_RING_ACTIVE - 0xC000] = (uint8_t)id;
+    return 1;
+}
+
+int oracle_menu_original_aberto(GBContext* ctx)
+{
+    return rd(ctx, 0xCBCB) != 0;
+}
+
+int oracle_hud_topo_visivel(GBContext* ctx)
+{
+#if ORACLE_JOGO
+    /* Seasons: o HUD de cima continua o original. Os cartoes X/Y do port sao
+     * so do Ages nesta frente, e os enderecos abaixo sao do mapa do Ages. */
+    (void)ctx;
+    return 0;
+#else
+    if (!ctx || !ctx->wram) return 0;
+    if (rd(ctx, A_GAME_STATE) != 2) return 0;
+    if (rd(ctx, 0xCBE7) != 0) return 0;
+    if (rd(ctx, 0xCBCB) != 0) return 0;
+    return 1;
+#endif
+}
+
+int oracle_estado_jogo(GBContext* ctx)
+{
+    return (int)rd(ctx, A_GAME_STATE);
+}
+
+/* Escrita usada so logo depois de gb_context_reset: o WRAM nao e limpo no
+ * reset do port, e sem zerar wGameState o portao da tela de baixo le o 2 da
+ * partida anterior e acha que o jogo continua. O proprio init do jogo zera
+ * essa regiao; aqui so antecipamos o mesmo valor inicial (0) para o portao
+ * nao decidir com RAM velha. Aceita apenas os estados que runGameLogic
+ * conhece (0..3). */
+int oracle_write_estado_jogo(GBContext* ctx, int estado)
+{
+    if (!ctx || !ctx->wram) return 0;
+    if (estado < 0 || estado > 3) return 0;
+    ctx->wram[A_GAME_STATE - 0xC000] = (uint8_t)estado;
     return 1;
 }
 
@@ -460,13 +617,12 @@ int oracle_read_worldmap(GBContext* ctx, hud_world_t* wm)
 /* Log de uma linha por troca de anel equipado (posicao na caixa e id lido).
  * Fica no arquivo de estado, e nao no da plataforma, porque e aqui que os
  * enderecos de cada jogo existem. */
-static void log_anel(int slot, int id)
+static void log_anel(int id)
 {
-    static int ultimo_slot = -2, ultimo_id = -2;
-    if (slot == ultimo_slot && id == ultimo_id) return;
-    ultimo_slot = slot;
-    ultimo_id   = id;
-    printf("gbrt/3ds: anel: posicao %d, id %d\n", slot, id);
+    static int ultimo_id = -2;
+    if (id == ultimo_id) return;
+    ultimo_id = id;
+    printf("gbrt/3ds: anel: id %d\n", id);
 }
 
 int oracle_read_hud_state(GBContext* ctx, hud_state_t* st)
@@ -521,25 +677,20 @@ int oracle_read_hud_state(GBContext* ctx, hud_state_t* st)
     const int aneis = contar_aneis(ctx);
     if (aneis >= 0 && aneis <= 64) st->ring_count = aneis > 99 ? 99 : aneis;
 
-    /* Anel equipado: wActiveRing NAO guarda o id do anel, guarda a POSICAO
-     * (0..4) dele na caixa de aneis, e $FF quando nao ha nenhum. Prova em
-     * code/bank2.s:4555 (ringMenu_selectRing): "ld c,(hl)" com hl=wActiveRing,
-     * depois "ld l,<wRingBoxContents / rst_addAToHl / ld a,(hl)" - o id sai de
-     * wRingBoxContents + posicao. E ringMenu_drawEquippedRingSprite (bank2.s:
-     * 10224) faz "cp $ff / ret z" antes de usar. Ler o byte como id, como
-     * esta funcao fazia ate 12/12/2026, mostrava o anel errado (posicao 3 vi-
-     * rava POWER RING L-3 mesmo com a caixa vazia) e "ANEL NENHUM" com o dedo
-     * ocupado. A contagem acima usa o bitfield wRingsObtained, que nao diz
-     * qual esta no dedo. */
-    const int anel_slot = (int)rd(ctx, A_RING_ACTIVE);
+    /* Anel equipado: wActiveRing guarda o ID (0..63), ou $FF quando nao ha
+     * anel. O bit 6 desliga o anel sem apagar o ID; nesse estado o jogo nao o
+     * trata como equipado (o "E" some e os efeitos param). Prova em
+     * code__bank2.s:4555-4567 (ringMenu_selectRing): o byte ativo e comparado
+     * com box[posicao] e o ID escolhido e gravado de volta. A posicao na caixa
+     * e so o cursor; nao serve para descobrir o anel. A contagem acima usa o
+     * bitfield wRingsObtained, que nao diz qual esta no dedo. */
     {
-        const int id = (anel_slot != 0xFF && anel_slot < ORACLE_ANEIS_CAIXA)
-                     ? (int)rd(ctx, (uint16_t)(A_RING_BOX + anel_slot)) : -1;
+        const int id = (int)rd(ctx, A_RING_ACTIVE);
         if (id >= 0 && id < 64) st->ring_id = id;
         /* Uma linha por troca: e a evidencia, tambem no aparelho, de qual byte
          * o port leu e qual anel saiu dele. Sem isso, "ANEL NENHUM" na tela nao
          * distingue "caixa vazia" de "endereco errado". */
-        log_anel(anel_slot, id);
+        log_anel(id);
     }
 
     st->room_id = (int)rd(ctx, A_ROOM);
@@ -597,4 +748,5 @@ void oracle_diag_abertura(GBContext* ctx, oracle_diag_t* d)
     d->item_a    = (int)rd(ctx, A_ITEM_A);
     d->item_b    = (int)rd(ctx, A_ITEM_B);
     d->anel      = (int)rd(ctx, A_RING_ACTIVE);
+    d->estado_jogo = (int)rd(ctx, A_GAME_STATE);
 }

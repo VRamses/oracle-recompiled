@@ -43,8 +43,8 @@ add_executable(${PREFIX}.elf
     "${ROOT}/platform3ds/hud/hud.c"
     "${ROOT}/platform3ds/hud/hud_i18n.c"
     "${ROOT}/platform3ds/hud/hud_itens.c"
+    "${ROOT}/platform3ds/hud/hud_ages.c"
     "${ROOT}/platform3ds/hud/hud_item_names.c"
-    "${ROOT}/platform3ds/hud/hud_item_icons.c"
     "${ROOT}/platform3ds/hud/hud_ring_names.c"
     "${ROOT}/platform3ds/hud/hud_log.c"
     "${ROOT}/platform3ds/hud/hud_splash.c"
@@ -52,6 +52,18 @@ add_executable(${PREFIX}.elf
     "${ROOT}/platform3ds/sram.c"
     "${ROOT}/platform3ds/boot_log.c"
 )
+
+# As tabelas de icones sao arte do jogo, geradas por tools/*.mjs e ignoradas pelo
+# git (nao vao no repo). Sem elas o HUD cai no texto/aro desenhado; por isso so
+# entram no build quando existem, e um clone limpo compila sem extrair nada.
+foreach(icone "hud_item_icons.c" "hud_ring_icons.c")
+    if(EXISTS "${ROOT}/platform3ds/hud/${icone}")
+        target_sources(${PREFIX}.elf PRIVATE "${ROOT}/platform3ds/hud/${icone}")
+        message(STATUS "icones: ${icone}")
+    else()
+        message(STATUS "icones: ${icone} ausente, HUD usa o desenho de reserva")
+    endif()
+endforeach()
 
 target_include_directories(${PREFIX}.elf PRIVATE
     "${GBRT}/include"
@@ -130,6 +142,18 @@ endif()
 option(GBRT_PPU_TIME_BUILD "Mede fundo e sprites do PPU por linha (custo baixo)" OFF)
 if(GBRT_PPU_TIME_BUILD)
     target_compile_definitions(${PREFIX}.elf PRIVATE GBRT_PPU_TIME=1)
+endif()
+
+# Medicao de quadro lento sem medir o PPU por linha. O bloco `lento:` e o
+# `lento-pior:` so precisam dos acumuladores de fase, que o build de entrega ja
+# mantem; aqui eles passam a ser comparados com o orcamento a cada quadro e o
+# pior do bloco vai para o log. O custo e uma comparacao por quadro e uma linha
+# a cada 300 quadros, entao o pico medido e o do jogo, sem a medicao virar a
+# causa. Serve para medir o pior quadro no aparelho; o `ppu:` continua exigindo
+# o GBRT_PPU_TIME_BUILD.
+option(GBRT_LENTO_BUILD "Registra quadro lento e pior quadro por bloco (custo desprezivel)" OFF)
+if(GBRT_LENTO_BUILD)
+    target_compile_definitions(${PREFIX}.elf PRIVATE GBRT_LENTO=1)
 endif()
 
 # Os dois jogos guardam os mesmos valores em enderecos diferentes de WRAM

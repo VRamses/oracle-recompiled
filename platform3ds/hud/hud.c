@@ -85,12 +85,13 @@ void hud_stroke_rect(uint16_t* fb, int w, int h,
 }
 
 /* --- Embedded 8x8 bitmap font -------------------------------------------
- * Only the characters the HUD needs: 0-9, A-Z, space, colon, hyphen, slash.
- * One byte per row, bit 7 = leftmost pixel. Glyphs occupy columns 1..6 and
- * rows 0..6; row 7 is the blank line that separates text lines.
+ * Only the characters the HUD needs: 0-9, A-Z, space, colon, hyphen, slash,
+ * plus (for START+SELECT). One byte per row, bit 7 = leftmost pixel. Glyphs
+ * occupy columns 1..6 and rows 0..6; row 7 is the blank line that separates
+ * text lines.
  */
 
-static const char hud_font_chars[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ :-/'.";
+static const char hud_font_chars[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ :-/'+.?";
 
 static const uint8_t hud_font_bits[][8] = {
     {0x3C,0x66,0x66,0x66,0x66,0x66,0x3C,0x00}, /* 0 */
@@ -134,7 +135,9 @@ static const uint8_t hud_font_bits[][8] = {
     {0x00,0x00,0x00,0x7E,0x00,0x00,0x00,0x00}, /* - */
     {0x06,0x0C,0x0C,0x18,0x30,0x30,0x60,0x00}, /* / */
     {0x18,0x18,0x00,0x00,0x00,0x00,0x00,0x00}, /* ' */
-    {0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00}  /* . */
+    {0x00,0x18,0x18,0x7E,0x18,0x18,0x00,0x00}, /* + */
+    {0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00}, /* . */
+    {0x3C,0x66,0x06,0x0C,0x18,0x00,0x18,0x00}  /* ? */
 };
 
 #define HUD_FONT_COUNT ((int)(sizeof(hud_font_bits) / sizeof(hud_font_bits[0])))

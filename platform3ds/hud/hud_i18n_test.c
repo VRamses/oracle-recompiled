@@ -23,7 +23,7 @@
 /* Same charset as hud_font_chars in hud.c. Kept here on purpose: if the table
  * gains a character the font does not have, this test fails instead of the
  * device showing a hole. */
-static const char* const FONTE = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ :-/'.";
+static const char* const FONTE = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ :-/'+.?";
 
 /* Longest string any row can take. The status bar clips at 20, the widest
  * box is 320 px = 40 chars at scale 1. */

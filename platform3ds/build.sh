@@ -34,14 +34,17 @@ TOOLCHAIN="$ROOT/platform3ds/3ds-toolchain.cmake"
 # 1.5.7 a correcao do artefato da transicao (emissor do recompilador) e 1.5.8 o
 # ritmo de quadro (um quadro por VBlank, com o LCD ligado ou desligado) com o
 # atraso de som cortado de 176 ms para ~33 ms. 1.5.9 e a janela larga opcional
-# (GBRT_VIEW_W=240, ver abaixo): sem a flag o port continua 1.5.8.
+# (GBRT_VIEW_W=240, ver abaixo). 1.6.0 e o menu novo do Ages: rodape GEAR/ITEMS,
+# GEAR como visao geral somente leitura, RINGS como subpagina de ITEMS e CONFIG
+# dentro de GEAR. 1.6.1 acrescenta lr_swap no hud.cfg para aparelhos que entregam
+# L e R invertidos, e registra no log cada pressao de L/R com o bit cru do HID.
 # O numero aparece em Ajustes do aparelho e serve para saber qual build esta
-# instalado sem abrir o jogo. A versao que aparece la e o u16 do TMD, no
-# formato 3DS (major<<10 | minor<<4 | micro); o makerom 0.19 grava so
-# (major<<10 | micro) e descarta o minor, entao o .cia e corrigido depois de
-# empacotado por tools/cia_versao.mjs (senao todo build aparece como 1.0.x).
-VERSAO_MINOR="${VERSAO_MINOR:-5}"
-VERSAO_MICRO="${VERSAO_MICRO:-8}"
+# instalado sem abrir o jogo. A versao que aparece la e o u16 do TMD, no formato
+# 3DS (major<<10 | minor<<4 | micro); o makerom 0.19 grava so (major<<10 | micro)
+# e descarta o minor, entao o .cia e corrigido depois de empacotado por
+# tools/cia_versao.mjs (senao todo build aparece como 1.0.x).
+VERSAO_MINOR="${VERSAO_MINOR:-6}"
+VERSAO_MICRO="${VERSAO_MICRO:-1}"
 
 mkdir -p "$OUT"
 
@@ -107,18 +110,23 @@ if [ "$TARGET" != "test" ] && [ -n "$VIEW_W" ]; then
     VIEW_ARG="-DGBRT_VIEW_W=$VIEW_W"
 fi
 
-# O PPU_TIME vai ligado por padrao: e como o 1.5.8 e o 1.5.9 enviados foram
-# compilados, e e de onde saem as linhas "fases:" e "ppu:" do log (o custo do
-# PPU dentro do cpu). Sem isso, um build limpo perdia a flag que estava so no
-# cache e o log do aparelho deixava de mostrar o ppu:. Para desligar:
-# GBRT_PPU_TIME_BUILD=OFF no ambiente ou -DGBRT_PPU_TIME_BUILD=OFF no
-# EXTRA_CMAKE (o EXTRA_CMAKE entra depois e ganha).
+# O PPU_TIME fica desligado por padrao. Ligado, ele le o relogio por scanline e
+# custa cerca de 1 ms por quadro; no Azahar isso empurra o trabalho de 16,2 ms
+# para 17,2 ms, contra um orcamento de 16,68 ms, e o jogo cai de 45-58 fps para
+# 30 fps. As linhas "fases:", "quadro:" e "hud:" saem do log com a opcao
+# desligada; "ppu:" e "interp:" dependem dela. O pior quadro ("lento:" e
+# "lento-pior:") e o tempo de SD pedem PPU_TIME ou o LENTO, que mede so os
+# quadros lentos e custa uma comparacao por quadro. Para diagnostico:
+# GBRT_PPU_TIME_BUILD=ON ou GBRT_LENTO_BUILD=ON no ambiente, ou
+# -DGBRT_PPU_TIME_BUILD=ON / -DGBRT_LENTO_BUILD=ON no EXTRA_CMAKE (o EXTRA_CMAKE
+# entra depois e ganha).
 cmake -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
       -DGAME="$TARGET" \
       -DGBRT_OPT="${GBRT_OPT:--O2}" \
       -DGBRT_LTO="${GBRT_LTO:-OFF}" \
-      -DGBRT_PPU_TIME_BUILD="${GBRT_PPU_TIME_BUILD:-ON}" \
+      -DGBRT_PPU_TIME_BUILD="${GBRT_PPU_TIME_BUILD:-OFF}" \
+      -DGBRT_LENTO_BUILD="${GBRT_LENTO_BUILD:-OFF}" \
       -DGBRT_PROFILE_BUILD="${GBRT_PROFILE_BUILD:-OFF}" \
       ${EXTRA_CMAKE:-} \
       ${VIEW_ARG} \

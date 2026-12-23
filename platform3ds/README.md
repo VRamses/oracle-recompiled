@@ -3,16 +3,29 @@
 This folder has everything the port to the New 2DS XL needs that does not live
 in the upstream repository (`sp00nznet/oracle-recompiled`).
 
+**Retention note (20/12/2026).** The 1.6.4 candidate and its predecessor 1.6.3,
+the complete 1.6.2 diagnostic build, the current binaries in `C:\dev\out\3ds\`,
+and all logs, captures, cfgs, LEIA-ME files and checksums were kept. Old
+compiled binaries were removed on 20/12/2026: the 1.6.0 and `sync-pputime-21`
+directories, the `.cia`, `.3dsx` and `.smdh` of 1.6.1, 1.6.1-diagnostico and
+1.6.2, the binaries in `3ds-diag`, `entrega-leva8`, `entrega-leva9`,
+`ftp-check`, the old `sd-verify` folders and the old `C:\dev\out\3ds\` test and
+release files, plus 15 old snapshot folders. The full list, byte counts and
+retained hashes are in `C:\dev\out\albw-redesign\LIMPEZA-20261220.md`.
+References below to removed binaries describe what existed when the evidence
+was recorded; remaining logs and documents can still be read at the same
+paths.
+
 ## What is here
 
 | file | purpose |
 |---|---|
 | `3ds-toolchain.cmake` | CMake toolchain for devkitARM + libctru, without depending on devkitPro's `3DS.cmake` (which requires the MSYS cmake) |
 | `platform_3ds.c` | maintained copy of the libctru backend (this is the one the build uses) |
-| `platform_3ds.patch` | full diff of the backend against upstream (2,263 lines on 14/12/2026). Regenerate with `cd gbrecomp && git diff -- runtime/src/platform_3ds.c > ../platform3ds/platform_3ds.patch`. The new files of the port (`boot_log.c`, `boot_log.h`, `sram.c`, `oracle_state.c`, `hud/`) do not go into it because they live outside the submodule |
+| `platform_3ds.patch` | full diff of the backend against upstream (3,456 lines on 17/12/2026, including the 1.6.2 top-screen blanking when the LCD is off, the 1.6.1 `lr_swap` and the `GBRT_LENTO` diagnostic gate). Regenerate with `cd gbrecomp && git diff --output=../platform3ds/platform_3ds.patch -- runtime/src/platform_3ds.c`; `--output` writes bytes, while a PowerShell `>` would write UTF-16 and break `git apply`. The new files of the port (`boot_log.c`, `boot_log.h`, `sram.c`, `oracle_state.c`, `hud/`) do not go into it because they live outside the submodule |
 | `boot_log.h`, `boot_log.c` | boot log at `sdmc:/gbrt-boot.log`, with an injected clock so that it can be tested on the PC |
 | `boot_log_test.c` | host test of the boot log (it needs neither devkitPro nor a 3DS) |
-| `hud/` | bottom screen: game HUD, four-tab menu, item and ring names, icons extracted from the game, the boot splash with the Triforce and the HUD host tests |
+| `hud/` | bottom screen: Ages menu (ITEMS default, RINGS subpage, read-only GEAR, MAP button, CONFIG and pause), Seasons four-tab menu, game HUD, item and ring names, icons extracted from the game, boot splash and host tests |
 | `CMakeLists.txt` | game build (`-DGAME=ages` or `-DGAME=seasons`) |
 | `build.sh` | builds one target and packages the `.3dsx` |
 | `test/video_test.c` | screen test app, it does not need a ROM |
@@ -57,10 +70,26 @@ should be told apart in Settings. `build.sh` always passes the width to CMake
 (160 unless told otherwise), so a build directory reused after a 240 build does
 not silently keep 240.
 
-`build.sh` also turns `GBRT_PPU_TIME_BUILD` ON by default, as in the shipped
-1.5.8 and 1.5.9: that is where the `ppu:` line of the card log comes from.
-`GBRT_PPU_TIME_BUILD=OFF` (or `-DGBRT_PPU_TIME_BUILD=OFF` in `EXTRA_CMAKE`)
-turns the instrumentation off.
+`build.sh` leaves `GBRT_PPU_TIME_BUILD` and `GBRT_LENTO_BUILD` OFF by default.
+`GBRT_PPU_TIME_BUILD` reads the clock per scanline to produce the `ppu:` line of
+the card log and costs about 1 ms per frame. In Azahar the default-width build
+with it ON ran at 30.7 fps (work around 17.2 ms against the 16.68 ms VBlank
+budget); the same code with it OFF ran at 58.0 fps in the opening and 42.7 to
+48.2 fps in gameplay. Because the loop waits one VBlank per Game Boy frame,
+missing the budget halves the frame rate. Turn it ON only for a diagnostic
+build: `GBRT_PPU_TIME_BUILD=ON` (or `-DGBRT_PPU_TIME_BUILD=ON` in
+`EXTRA_CMAKE`). The `fases:`, `quadro:` and `hud:` lines do not depend on it.
+
+`GBRT_LENTO_BUILD=ON` (or `-DGBRT_LENTO_BUILD=ON` in `EXTRA_CMAKE`) enables the
+`lento:`, `lento-pior:`, `lento-sala:` and `sd:` lines without the per-scanline
+PPU timing. It reads no clock per scanline: it compares the phase accumulators
+already collected once per loop turn, adds two clock reads around the per-frame
+save check and two around the explicit log flush, and writes its summaries once
+per 300 loop turns. That is far below the roughly 1 ms per frame of the PPU
+split, so the worst frame it reports is close to the game's own; it is the build
+for measuring the worst single frame on the device. `ppu:` and `interp:` still
+require `GBRT_PPU_TIME_BUILD=ON`. Both options can be combined when the PPU split
+is needed too.
 
 ### From a fresh clone
 
@@ -68,20 +97,25 @@ The port is not only these files: it also needs the runtime changes that live in
 the `gbrecomp` submodule (audio hooks, PPU hooks, the far-call trampoline, the
 recompiler's `--names` wiring) plus one recompiler fix, the OAM DMA overlay that
 dropped the `LD A,$CB` at ROM `0xC091` and produced the stray sprites during the
-room transition. They travel as one patch, `patches/gbrecomp-port-15-12-2026.diff`,
-generated against the submodule commit the repo pins (`9b6cb75`). Without it the
-submodule compiles, but `platform_3ds.c` will not link:
+room transition. They travel as one patch, `patches/gbrecomp-port-17-12-2026.diff`,
+generated against the submodule commit the repo pins (`9b6cb75`): 11 files,
+4,276 insertions, 184 deletions, 215,328 B, SHA256
+`5FFC55EE0375B6FAC62C4890439CFCFBCED73373EE8E15C941EBA457255B2246`. It was
+checked with `git apply --check` on a clean worktree at `9b6cb75`. The older
+`patches/gbrecomp-port-15-12-2026.diff` is historical and predates the 1.6.x
+fixes. Without the current patch the submodule compiles, but `platform_3ds.c`
+will not link:
 
 ```bash
 git submodule update --init --recursive
-cd gbrecomp && git apply ../patches/gbrecomp-port-15-12-2026.diff && cd ..
+cd gbrecomp && git apply ../patches/gbrecomp-port-17-12-2026.diff && cd ..
 ```
 
 `git apply` with no output is success; `-v` lists the 11 files it touched. The
-patch is regenerated with:
+patch is regenerated with `--output` (a PowerShell `>` would write UTF-16):
 
 ```bash
-cd gbrecomp && git diff --ignore-submodules=all -- . > ../patches/gbrecomp-port-<dd-mm-yyyy>.diff
+cd gbrecomp && git diff --ignore-submodules=all --output=../patches/gbrecomp-port-<dd-mm-yyyy>.diff -- .
 ```
 
 It leaves the submodule's own submodules (`enet`, `imgui`, `mgbdis`) alone, and
@@ -149,13 +183,183 @@ It leaves the submodule's own submodules (`enet`, `imgui`, `mgbdis`) alone, and
    `if (ctx->frame_done)`. The 91 MB generated `.c` does not change; only the
    runtime and the loop that the recompiler emits.
    The honest cost: a transition that runs with the LCD off now takes its
-   0.436 s of real Game Boy time (a 35,808 byte VRAM copy) with the last frame
-   frozen on screen. A real GBC blanks the screen there; this port keeps the
-   frozen frame, because the emulated PPU is off.
+   0.436 s of real Game Boy time (a 35,808 byte VRAM copy). Until 1.6.1 the
+   last frame stayed frozen on screen for that whole interval, which looks
+   like a crash; a real GBC blanks the screen there. Since 1.6.2 the top
+   screen is blacked out once when a loop turn ends with the LCD still off
+   and is restored by the next frame the game really renders. Black was
+   chosen to match the border and the game's own fades. See the section
+   "Top screen while the LCD is off" below for the measurements.
 
 8. **Audio latency.** Wave buffers went from 1024 frames x 2 to 512 x 3, and
    the channel rate is trimmed at runtime (`audio_regula_anel`) to keep ~1024
    frames in the ring. See the section below.
+
+## Ages bottom screen: GEAR read-only, RINGS inside ITEMS (16/12/2026, builds 1.6.0 and 1.6.1)
+
+Oracle of Ages draws the redesigned bottom screen in `hud/hud_ages.c`, with the
+palette and design of the original Ages Start menu. The screen hierarchy follows
+the ALBW bottom screen's button roles rather than its art: **GEAR** is a
+read-only status board, **ITEMS** is the screen where equipment is changed, and
+**RINGS** is a subpage of ITEMS. The footer has two buttons, GEAR on the left and
+ITEMS on the right; ITEMS stays active on both ITEMS and its RINGS subpage. MAP
+is not a tab and has its own button in the top band. CONFIG is reached from the
+top band only while GEAR is showing. ITEMS remains the default face and the
+resting state of the gameplay HUD.
+
+The environment's ALBW reference shows Gear as a read-only status board (equipment,
+key items, pendants, paintings, hearts, special items) with a single `B Close` and
+no equip action documented; Items is the touch/SELECT equip screen with a 5x4 grid,
+X/Y/B rail and `Equip your items.` The Gear and Items footer buttons in ALBW are map
+subscreen openers, and inside either screen the footer is replaced by `B Close`, so
+they are not persistent peer tabs there. This port keeps a persistent GEAR/ITEMS
+footer and defaults to ITEMS instead of the map; that is an intentional port
+decision, not a pixel transposition of ALBW.
+
+- **GEAR is read-only.** It summarizes A/B equipment, sword and shield levels, key
+  progress (hearts, essences, heart pieces) and a ring status block. It has no equip
+  hit target; no key or d-pad action changes equipment on GEAR. Equipping remains in
+  ITEMS and RINGS. The lower-left progression rows are an adaptation of ALBW Gear's
+  progression roles; the original Ages START has no equivalent single screen.
+- **RINGS is a subpage of ITEMS.** It combines the original START ring box and
+  active-ring marker with the paginated 64-ring gallery adapted from Vasu's
+  appraisal menu (`MENU_RING_APPRAISAL`). The original START cycles submenus with
+  SELECT and keeps the Vasu gallery separate, so merging them and exposing RINGS
+  under ITEMS is a port decision. The full ring list is not the original START
+  hierarchy, in which START opens `MENU_INVENTORY`, SELECT cycles its submenus and
+  SELECT at top level opens `MENU_MAP`.
+- **Controls.** With the menu closed, R or SELECT opens ITEMS, L opens GEAR, and a
+  touch in the GEAR, ITEMS, RINGS or MAP region opens the menu at that target; START
+  opens the port pause. Inside the menu, L shows GEAR, R shows ITEMS, and SELECT
+  toggles ITEMS and RINGS (it closes CONFIG first if open, and closes the menu when
+  the current screen is GEAR or MAP). B closes CONFIG first, then the menu. In ITEMS,
+  A or X assigns the selected item to A and Y assigns it to B; in RINGS, A equips or
+  unequips the selected ring, X/Y change page, and touching a list entry does the
+  same as A. GEAR has no equip target.
+  CONFIG opens only from the CONFIG button on GEAR; its rows change language, audio
+  quality and stereo pan, and the footer stays visible but inert while it is open.
+- **L/R hardware swap (1.6.1).** The intended mapping is physical L = left footer
+  button (GEAR) and physical R = right one (ITEMS). A unit that reports the two
+  shoulder bits inverted gets `lr_swap=1` in `sdmc:/3ds/oracle/hud.cfg`; the port
+  then maps raw `KEY_R` (`0100`) to GEAR and raw `KEY_L` (`0200`) to ITEMS, so the
+  physical keys land on the screens the footer shows. The footer order, the touch
+  targets, the L+R log flush and all in-game button use stay unchanged. Every L/R
+  press writes `tecla: L/R jogo <bits> (<label>) -> <screen> (swap <0|1>)` or the
+  `menu` variant to `gbrt-boot.log`, where `<bits>` is the raw HID mask
+  (`KEY_L=0200`, `KEY_R=0100`) and `<label>` is what the console reported. That
+  line records which raw bit arrived and which screen opened; it only identifies a
+  swapped unit when the log is paired with a known physical press. The 1.6.3 and
+  1.6.4 configs on this unit use `lr_swap=0`, so with the pink active footer
+  physical L must open GEAR and physical R must open ITEMS. The 1.6.2 diagnostic
+  device log with `lr_swap=1` (last section) shows raw `0100 -> GEAR` and raw
+  `0200 -> ITEMS`, which is the expected mapping on an inverted unit but does not
+  name the physical key that was pressed.
+- **MAP.** MAP is not a tab and never a default face. It has its own button in the
+  top band and remains reachable without closing the menu; touching the MAP button
+  on the closed HUD opens the menu directly on the map. The map is a separate
+  screen opened by SELECT in the original; the port keeps SELECT for ITEMS and uses
+  the MAP button. While any port menu screen or the pause is open the game loop is
+  paused and the top screen stays on its last frame.
+- **Rupee removed from the bottom HUD (1.6.4).** The top band of the Ages bottom
+  screen no longer draws the rupee gem or the three-digit counter; the top screen
+  already shows the native GBC rupee counter next to the hearts, so the bottom copy
+  was redundant. The change is in `desenha_topo()` in `hud/hud_ages.c`: it removes
+  the gem and the counter from every non-pause port screen and leaves the MAP and
+  CONFIG buttons, the heart row, the footer and the pause, QUIT and confirm
+  overlays untouched. The 1.6.4 render set against 1.6.3 differs by 356 pixels in
+  the box (236,16)-(301,31) on all 15 non-pause screens; the pause, QUIT and
+  confirm screens are byte-identical, and the footer band is identical. `AG_VERDE`
+  and `gema_rupee()` stay in the file as unused helpers. The host test
+  `hud_ages_test` does not assert the rupee: its 45 assertions cover the footer
+  colors, the RINGS subpage, GEAR read-only and the MENU state, not this removal;
+  the absence is covered by the render diff and the before/after crops.
+- **Original save menu and intro gate.** START+SELECT is passed to the game and
+  opens the original `MENU_SAVEQUIT` (Save and Continue, Save and Quit). START alone
+  opens the port pause. Both menu entries respect the original gate in
+  `b2_updateMenus`: START and SELECT have no effect until
+  `GLOBALFLAG_INTRO_DONE` is set, which the game does at the end of the intro. A
+  fresh save cannot open START or START+SELECT before that; the test fixture
+  `w44sav1-intro.sav` contains the flag only so the save menu can be reached. This
+  is original-game behavior, not a port restriction.
+- **Pause and QUIT.** The port pause has CONTINUE and QUIT. The custom QUIT does
+  not ask the game to save; it asks for confirmation, then resets the emulated
+  console, writes `wGameState=0`, restarts the game from its intro and returns the
+  bottom to the Triforce until gameplay begins again. CONTINUE just closes the
+  pause. The original Save and Quit resets through the game; the port detects the
+  resulting `wGameState=0` and re-arms the Triforce the same way. This path is
+  separate from the original save operation.
+- **Tests and proof.** The PC suite (`build-host-tests.sh`) passes: `hud_ages_test`
+  covers default face, GEAR/ITEMS/RINGS render differences, GEAR's read-only sweep,
+  CONFIG modal, touch targets, RINGS paging and NO RING, MAP button absence on MAP
+  and pause ordering; `oracle_state_test` covers the new gear reader and the
+  existing ring reader.
+  The 1.6.0 build (`.3dsx` 20,617,576 bytes, SHA256
+  `31DA5DD39856A9A7A6498D6F616046D0A7687712D20D641859817924728344E5`; `.cia`
+  9,376,192 bytes, SHA256
+  `15DF96B8825EE889059A5D4CB574726050215B5C1AD9C0986B626988246585B4`, version
+  1.6.0) ran in Azahar 2127.1 with that fixture. `gear-v1` covers the menu flow,
+  live touch on a GEAR card (no effect; captures 04 and 05 are identical), CONFIG
+  EN/PT and restore, MAP, ITEMS/RINGS switching, ring box, NO RING, A equipping
+  the selected ring, SELECT and footer buttons; `quit-gear-v1` covers pause, cancellation, touch
+  confirmation and QUIT to the title. Both runs
+  report `resultado=ok` and restored the live save.
+  The 1.6.1 build (`.3dsx` 20,618,288 bytes, SHA256
+  `093F57D0724D75E296C7BAC7F6F120AC84FDDC74E94455D5BCBC75FEDAADFF55`; `.cia`
+  9,376,704 bytes, SHA256
+  `882D5E4D0344A6E1F236F5B8724CC2482BAA478B16309D81638AAD4FA5598B3E`) passed the
+  host suite (530 `PASS` lines, 0 failures, `host-tests-1.6.1.log`) and two Azahar
+  runs with fresh AppData boot logs (`boot: inicio` 21:19:40). `lr-swap-0b`, with the
+  three-key config, read `lr_swap=0` and logged R as `0100 -> ITEMS` and L as
+  `0200 -> GEAR`. `lr-swap-1`, with a four-key config, read `lr_swap=1` and logged R
+  as `0100 -> GEAR` and L as `0200 -> ITEMS`; the left footer touch still opened
+  GEAR and the right footer touch still opened ITEMS, and the language toggle logged
+  `cfg: gravado ... (lang=PT, lr_swap=1)` before the EN restore. Both runs restored
+  the live save. This is the input regression for the inverted-shoulder report; the
+  1.6.2 diagnostic device log now records the raw bits on the console (last
+  section), but naming the physical key still depends on the user's press, and the
+  1.6.4 pink test with `lr_swap=0` is what settles it. Synthetic 320x240 renders in
+  `C:\dev\out\albw-redesign\render` exercise sword level 2, three essences and two
+  heart pieces; the live fixture is sparse (A/B empty, sword 0, shield 1, three
+  rings), so the emulator captures show the dash on A/B and sword and `L1` on the
+  shield, not a bug. The 1.6.2 release keeps the same HUD and input code as 1.6.1;
+  its only code change is the top-screen blanking, covered in the next section.
+  The 1.6.3 release changes only the footer palette: the active button is pink
+  (`AG_ROSA 0xCA50`) with white text (`AG_BRANCO 0xFFDF`), and the inactive one is
+  purple (`AG_ROXO 0x694D`) with cream text (`AG_CREME 0xFF13`); the order stays
+  GEAR left, ITEMS right, and this unit's `hud.cfg` moved to `lr_swap=0`. The
+  footer colors are asserted by `hud_ages_test.c`; the archived 1.6.4 run
+  reports 45 PASS and 0 failures, and the test file has not changed since the pink
+  assertions were added before the 1.6.3 build. The 1.6.3 evidence is the 18 PNG
+  host renders in `render-1.6.3`; 1.6.3 itself was never opened in Azahar or on
+  the device. The 1.6.4 release removes the rupee from the bottom band; its
+  `hud_ages_test` run reports 45 PASS and 0 failures in
+  `C:\dev\out\albw-redesign\harness\out\host-tests-1.6.4\hud_ages_test-1.6.4.log`,
+  and the host render diff against 1.6.3 is 356 pixels in (236,16)-(301,31). The
+  full host suite (`build-host-tests.sh`) also ran on the 1.6.4 sources at 17/12
+  23:37: 21 sections, all passed, exit 0, log
+  `C:\dev\out\albw-redesign\harness\out\host-tests-1.6.4\suite-host-1.6.4.log`
+  (770 lines, SHA256
+  `0048A2EA5E66FF3F4878294091679CD50C181E9C60FA0957661628831A9E5195`);
+  `hud_ages.c` compiles there with three `-Wunused` warnings (`buf`, `hs`,
+  `gema_rupee`), warnings only. The test does not assert the rupee; the removal
+  is proven by that diff and the cropped evidence images. The device test of
+  1.6.4 is the one still pending.
+  The 1.5.8
+  folders `navegacao-v3`, `quit-custom-v2` and `startselect-v1` are historical, not
+  evidence for 1.6.0.
+
+The behavior is covered on the PC by `hud/hud_ages_test.c`, `oracle_state_test.c`
+and the host suite in `build-host-tests.sh`. The 1.5.8 build (SHA256
+`7467554BEB7210260CBB10D640751A3CD2B13DD0F646B3C158FFFB8B114C08B6`) and its
+`navegacao-v3`, `quit-custom-v2` and `startselect-v1` runs remain as history of
+the earlier ITEMS/RINGS tab layout. The earlier `interacao-navegacao-v1`,
+`interacao-pausa-v1` and `interacao-combo-v1` folders were made on a previous
+binary (SHA256
+`F1F958F0CF8D1F6E2AC75A95683989080BC051A993F7C5ADBA22DDDEA7EA8364`) and are not
+evidence for this build. See
+`C:\dev\out\albw-redesign\comparacao-tela-baixo.md` for the palette comparison
+with the original Start menu and the ALBW bottom screen, and
+`C:\dev\out\albw-redesign\harness\README.md` for the harness runs.
 
 ## Wide top screen validation (15/12/2026)
 
@@ -187,10 +391,69 @@ identical, so the 400x240 evidence is one static cave frame, with no real
 400x240 dump of the opening, another room, map scrolling with the HUD, menus or
 a transition.
 
-The ~30 fps seen in Azahar (worst frame 30.586 to 33.586 ms) belongs to the
-host, not to the device. On the device the 1.5.8 build measured 57.5 to 59.8
-fps; for the wide 1.5.9 the extrapolation is 13.0 to 13.9 ms per frame against
-the 16.7 ms budget. The opening extra colours come from the state palette, not
+The ~30 fps seen in Azahar with the 1.5.9 wide build (worst frame 30.586 to
+33.586 ms) was measured with `GBRT_PPU_TIME_BUILD` ON, whose per-scanline
+clock calls alone drop the default-width build from 58.0 to 30.7 fps; the wide
+build was not re-measured with the option OFF, so that number is not evidence
+about the device. The previous device log, from the diagnostic build of
+14/12 13:24, measured 57.5 to 59.8 fps and contains the 150.8 ms and 33.8 ms
+frames the 1.5.8 fixes target.
+
+The final 1.6.0 build was measured on the device on 16/12: `gbrt-boot.log`
+starts with `4006442227257 boot: inicio (Dec 16 2026, 14:56:27)` and has 70
+`perf:` blocks, 21,000 frames in 385,865 ms. The 65 gameplay blocks ran at 59.4
+to 60.6 fps (63 at 59.8, one 60.6, one 59.4); the 59.7 block is still in the
+intro (`sala 0`). The four low blocks (11.9, 17.9, 40.2 and 53.1 fps) cover the
+menu, pause and QUIT/title stretches, where the GB core is paused while the
+wall clock keeps running; all 70 blocks report `drop 0`. `fases:` reports CPU
+5,158 to 6,965 us, audio 43 to 59 us, draw 1,610 to 2,033 us, swap 317 to
+411 us and wait 7,558 to 9,644 us. The release build has no `lento` lines, so
+a worst single frame on the device is still not measured; a
+`GBRT_LENTO_BUILD=ON` diagnostic build enables those lines without the
+per-scanline PPU cost and was validated in Azahar below. The two `aneis:`
+sessions opened ITEMS (`tela 1`); the log has no `tela 4` GEAR session.
+
+On 16/12 a 1.6.1 diagnostic build with `GBRT_LENTO_BUILD=ON`
+(`C:\dev\out\3ds-diagnostico\oracle_of_ages.3dsx`, SHA256
+`372E832A89FC395E5386EBB2382158CF67126C384DBD153831FA3E0FE24975AB`) ran in
+Azahar 2127.1 from `w44sav1-intro.sav`, walking in the opening, opening GEAR,
+pause, ITEMS and RINGS, and ending with an L+R flush. It is the first run with
+`lento:` and `lento-pior:` in a build that keeps the normal per-frame cost. The
+boot marker reads `boot: build de diagnostico (quadros lentos e pior quadro, sem
+medir PPU por linha)`; the log has 9 `lento:`, 9 `lento-pior:`, 9 `lento-sala:`
+and 9 `sd:` lines and no `ppu:` or `interp:` line. Across the 9 blocks of 300
+loop turns, the opening blocks ran at 58.0, 42.7, 55.2 and 55.9 fps; the block
+that contains the transition and the save ends at 41.1 fps; the pure gameplay
+blocks in room 5 of group 4, dungeon 13, ran at 29.9 fps, and the two blocks
+that contain the GEAR/pause and ITEMS/RINGS screens ran at 22.7 and 24.6 fps.
+In the pure gameplay blocks `fases: cpu` is 14.0 to 15.0 ms and `espera` is 7.4
+to 15.9 ms. The worst measured frame was 117,106 us, in room 5: `cpu 14407`,
+`audio 80`, `desenho 2515`, `swap 123`, `espera 415`, `resto 99564`, with `hud
+7592` inside `resto` (not another phase). That block also logs `sav: escrita 1
+no cartao em 91785 us`, `sd: save 30 (3161 us de media, pior 91785)` and `anel
+449 amostras (13 ms de som parado)`: the spike is an SD save, not game CPU. The
+other blocks had worst frames of 33,551 to 33,638 us, the double-VBlank frame of
+a host that misses the 16.68 ms budget. `sd: despejo` stayed at 0 because the
+L+R flush happened after the last complete block. This is host and host-storage
+evidence; it does not replace the device `lento-pior`.
+
+On 16/12 a second run with the same `.3dsx` pressed **L+R** twice, at 43.57 s and
+63.58 s, to exercise the explicit flush path. Its log is
+`C:\dev\out\albw-redesign\harness\out\lento-1.6.1-despejo\lento-1.6.1-despejo-boot.log`
+(86 lines, SHA256 `CA6BECE1C84F70F3ED804EAEAEA7B01DBA6386B9BA5840F9569CBBAFFAE363ED`);
+the run has 7 complete blocks and 2 `despejo:` lines. The block containing the
+first L+R logged `sd: despejo 1 (185 us de media, pior 185)` and `sd: save 108
+(939 us de media, pior 91681)`, so the `sd: despejo` counter works. That block's
+worst frame was 133,819 us, with `cpu 75338` and `desenho 50166`; it closed at
+26.9 fps. The 12-frame dump is the difference: `q000.bin` to `q011.bin` are
+86,460 B each and `topo000.bin` to `topo011.bin` are 288,000 B each (4,493,520 B
+for 12 frames), written during the CPU and draw phases. The 185 us measures only
+the textual log flush, not the dump. The next pure gameplay block ran at 29.9 fps
+with a worst frame of 33,586 us. The second L+R fell inside block 8, and the
+copied file was flushed at that moment, so it has no `sd: despejo 2` line.
+
+For the wide 1.5.9 the extrapolation is 13.0 to 13.9 ms per frame against the
+16.7 ms budget. The opening extra colours come from the state palette, not
 from a device measurement; the cave extras were measured. In the cave,
 `clip=true` and `clip=false` both give 0 difference, because no sprite crosses
 x=160 there; the D5 clip decision rests on the hardware rule and the six
@@ -199,6 +462,49 @@ opening frames.
 Sources: `C:\dev\out\estudo-escala\validacao.md` (revision 2), with
 `valida-41-rgb.json`, `valida-azahar.json`, `resumo-12.json` and
 `azahar-159-dump\` in the same folder.
+
+## Top screen while the LCD is off (17/12/2026)
+
+The release 1.6.1 device log of 14:38
+(`C:\dev\out\3ds\gbrt-boot-device-2026-12-17-1438.log`, 64 lines, SHA256
+`365D421FECE8FED57348416674C667953787EDF4C860C6B1E948738C5FE9D234`) is a
+complete 58.47 s session: it reaches the name entry, the intro and
+the overworld, opens the menus and ends with `fim: 1748 quadros, 64 linhas de
+log`; there is no crash or `sav:` error. The user reported that the top screen
+froze during the new-game cutscene and that audio seemed slightly late while
+typing the name. The log's `perf:` blocks all report `drop 0`, so the loop
+kept running; what stopped updating was only the top image, because the game
+turns the LCD off while it copies VRAM. That is the window described in item 7:
+while the LCD is off the emulated PPU raises no `frame_done`, so the port kept
+the previous top frame for the whole copy (hundreds of milliseconds) instead of
+blanking as a real GBC does.
+
+A 1.6.2 diagnostic build with `GBRT_LENTO_BUILD=ON` was run in Azahar 2127.1
+with a top-screen watcher sampling the 770x462 top crop every 30 ms. The log
+(`C:\dev\out\albw-redesign\harness\out\cutscene-1.6.2-diag2\cutscene-1.6.2-diag2-boot.log`,
+99 lines, SHA256
+`6F179EF8DCC4C080F9EE62CC5D04089E06FA174C241F2E332E601B2050B3DC96`)
+records eight LCD-off intervals: 242, 438, 246, 334, 113, 53, 187 and 41 ms.
+The watcher
+(`C:\dev\out\albw-redesign\harness\out\watch-top.log`) saw the top crop black
+for 0.49, 0.25, 0.31, 0.11, 0.06 and 0.22 s, the same six holds in order
+within 0.01 to 0.05 s of sampling error; `topo-preto-01.png` is the
+770x462 crop of a pure black top during the 438 ms hold. The 242 ms hold ended
+before the first visible frame, so it fell inside the watcher's initial black
+window, and the 41 ms hold was shorter than the watcher's sample gap. The
+bottom HUD stayed on ITEMS throughout and the run ended cleanly at 99 lines
+with the L+R flush. The host audio lines in this run (`anel 8191`, `249 ms de
+som parado`, `fila do dsp 0`) are Azahar's audio backend, not the device: they
+do not measure the device audio delay. Its `lento` blocks also include the
+L+R dump and the save and are not clean FPS evidence.
+
+The 1.6.2 release carries the blanking but not the LCD-off/on `video:` lines:
+those are `GBRT_LENTO`-only so that the first 40 boot lines do not add SD writes
+during the opening. The release still prints the two setup lines
+(`video: 240x216 na tela 400x240 em (80,12)` and `video: primeiro quadro do
+jogo`), as its 58-line log shows. The `video:` durations print milliseconds
+after the `/ 1000u` fix; the first 1.6.2 diagnostic run printed raw microseconds
+under an `ms` label.
 
 ## Audio: the ring, the rate and the measured latency
 
@@ -235,6 +541,21 @@ full buffer in the ring and the APU only makes 548 frames per frame. So the
 answer was not a deeper queue, it was to stop writing the SD card during play
 (see the log section below).
 
+On 17/12 the 14:38 release log (1.6.1) reported `anel` 1 to 427 samples (0 to
+13 ms), `fila do dsp` 1024 to 1536 (31 to 46 ms) and `taxa` 32768 to 32798 Hz,
+with `drop 0` and no empty queue in the five blocks. The user reported a
+slight audio delay while typing the name. The 1.6.2 release does not change
+the audio path: the queue ceiling is deliberate, and a smaller one risks
+cutting audio on a late VBlank. The name-entry delay can include the 113 and
+53 ms LCD-off holds measured in the 1.6.2 diagnostic, on top of the normal
+queue. Host measurements of the beep latency are not device measurements, and
+no audio setting was lowered without that evidence; the device test is still
+pending. The 1.6.2 diagnostic device log (last section) adds 25 blocks of device
+audio counters: `anel` 59 to 511 samples (2 to 15 ms), `fila do dsp` 1,024 to
+1,536 (31 to 46 ms) and `taxa` 32,771 to 32,796 Hz, with `drop 0` in every
+block. It has no name-entry beep timing, and the 59-sample minimum is a ring
+mark in the run, not a measurement of a particular event.
+
 ## Boot log on the SD card
 
 On a `.cia` there is no terminal: `printf()` shows up nowhere. If the port
@@ -255,7 +576,7 @@ or on exit (the reason is measured, see below):
    4391 boot: audio ndsp OK
    4402 rom: "ZELDA NAYRU" (0x147=1b 0x149=02, 1024 KB)
    4403 ctx: rom 1048576 B, eram 8192 B, audio 32768 Hz x4
-   4404 sav: sdmc:/3ds/oracle/oracle_of_ages.gbc.sav ainda nao existe (8192 bytes)
+   4404 sav: sdmc:/3ds/oracle/oracle_of_ages.sav ainda nao existe (8192 bytes)
    5210 video: primeiro quadro do jogo
    5403 SOM OK 32768 Hz
   14503 perf: 600 quadros em 10018 ms, 59.8 fps, drop 0
@@ -268,7 +589,7 @@ registered with the ROM and ERAM sizes, the path of the `.sav` loaded or
 missing, the first frame of the game, the first buffer delivered to the DSP, the
 exit of `aptMainLoop` and the final line with how many frames ran.
 
-Besides the boot milestones, every 600 frames a `perf:` line comes out with the
+Besides the boot milestones, every 300 frames a `perf:` line comes out with the
 average fps of the stretch and how many buffers the DSP discarded. It is the
 measurement I have no way of making without the device: on the PC I count frames
 with a counter, on the card only `perf:` answers whether the game really is at
@@ -282,8 +603,8 @@ the frame in microseconds (`cpu`, `audio`, `desenho`, `swap`, `espera`), and
 `ppu:` gives the background and sprite share of the PPU inside the CPU time:
 `ppu: fundo 1604 us, sprites 135 us, soma 1740 us, de 5829 us no cpu`. The
 `ppu:` line only exists when the build has `GBRT_PPU_TIME_BUILD` ON, which is
-the default in `build.sh`; it is the line that measures the cost of the wide
-window on the device.
+not the default in `build.sh` because the instrumentation costs about 1 ms per
+frame; it is the line that measures the cost of the wide window on the device.
 
 The **first** line is always `preinit:`, and it does not come from `main()`: it
 comes from a C constructor, which the libctru `crt0` runs before any code of the
@@ -310,20 +631,32 @@ boot up to 1.1.0. It reads a ring of 14 lines in RAM (`boot_log_ram()`), so it
 works precisely in the case where the card `fopen` fails and the file never
 exists. The log stops by itself at 400 lines.
 
-The card is written at three moments only: the first 40 lines (boot), **L+R**
-(which also dumps 12 frames to `sdmc:/gbrt-dump/`) and the shutdown
-(`boot_log_fecha()`, reached both by HOME/exit and by the end of the loop). The
-reason is measured: one flush of the stdio buffer costs 6.1 to 16.1 ms inside the
-frame (`sd: despejo` in the log of 14/12/2026, worst `lento-pior: total 33811 us`
-= exactly two VBlanks), the whole frame already takes ~13 ms, so every flush
-dropped a VBlank. Up to 1.5.7 it flushed every 5 s and 1.5.8 flushed every 30 s,
-which is where the `58.0 fps, drop 0` of the Nayru room came from. With 26 ms of
-queued audio the DSP queue empties in that hole and the music cuts, so the flush
-left the frame entirely: the 96 KB stdio buffer holds all 400 lines (88 KB worst
-case), which means stdio never flushes behind our back. The honest cost: if the
-app hangs or the battery dies, the lines after the 40th never reach the card; the
-SELECT panel still shows the last 14 of them on the screen, and L+R forces them
-out at any moment, at the price of one dropped VBlank that the player chose.
+The log reaches the card at three moments only: the first 40 lines (boot), **L+R**,
+and the shutdown (`boot_log_fecha()`, reached both by HOME/exit and by the end of
+the loop). L+R does two things: it schedules 12 frames for `sdmc:/gbrt-dump/` and
+flushes the log; the shutdown flushes only the log. The log flush itself costs
+6.1 to 16.1 ms inside the frame (`sd: despejo` in the log of 14/12/2026, worst
+`lento-pior: total 33811 us` = exactly two VBlanks), the whole frame already
+takes ~13 ms, so every flush dropped a VBlank. Up to 1.5.7 it flushed every 5 s
+and 1.5.8 flushed every 30 s, which is where the `58.0 fps, drop 0` of the Nayru
+room came from. With 26 ms of queued audio the DSP queue empties in that hole and
+the music cuts, so the flush left the frame entirely: the 96 KB stdio buffer
+holds all 400 lines (88 KB worst case), which means stdio never flushes behind
+our back.
+
+The 12-frame dump is separate and much heavier than that log flush. In the 16/12
+Azahar run the block with L+R had a worst frame of 133,819 us (`cpu 75338`,
+`desenho 50166`) while `sd: despejo` logged 185 us for the text flush; the 12 `q`
+and 12 `topo` files total 4,493,520 B. The earlier automatic 16-frame dump
+measured a worst frame of 401 to 485 ms on the New 2DS; the device worst frame
+for L+R has not been measured, but it uses the same per-frame writes. Treat L+R
+as a diagnostic dump that can stall the picture for several frames. To save only
+the log, exit to HOME or close the game.
+
+The honest cost remains: if the app hangs or the battery dies, the lines after
+the 40th never reach the card; the SELECT panel still shows the last 14 of them
+on the screen, and L+R forces them out at any moment, at the price of the dump
+and its stall.
 
 The test of the log writer is a host one, without devkitPro:
 `bash platform3ds/build-host-tests.sh` compiles and runs `boot_log_test.exe`
@@ -339,10 +672,44 @@ Two host tests measure what the emulator does not reach:
 | test | what it measures | what it proves |
 |---|---|---|
 | `audio_test.c` | creates the APU, turns on a channel with a known frequency, runs one second of Game Boy time and measures the samples delivered with Goertzel | exact rate (32,768 samples per second, error 0), fundamental at 440 Hz, FIR filter against aliasing (37.9 / 37.1 / 41.3 dB), panning per channel (+9.95 dB to the left on channel 1, +9.95 dB to the right on channel 2, 0.00 dB on the wave) and the Y button going back to the NR51 routing |
-| `hud/hud_bench.c` | draws each tab 200 times in a real 320x240 framebuffer and times it | drawing cost per tab: ITEMS 47 us, dungeon MAP 34 us, world MAP 32 us, SAVE 42 us, log panel 75 us. At 10 Hz redraw that is 0.5% of the frame: no tab takes frames away from the game |
+| `hud/hud_bench.c` | draws each old four-tab screen 200 times in a real 320x240 framebuffer and times it | host cost per old tab: ITEMS 47 us, dungeon MAP 34 us, world MAP 32 us, SAVE 42 us, log panel 75 us. It does not cover the new Ages ring/map/config screens and does not include the framebuffer copy to the 3DS |
 
 `audio_test.c` uses this same `build-host-tests.sh` and does not need a ROM or
 devkitPro: what it measures is the chain the device will use, not the game.
+
+**Bottom-screen redraw cost.** The Ages bottom screen is not free on real
+hardware. In Azahar 2127.1, an early dev-22 run cycling the map and ring
+screens recorded, in its last block, 106 redraws per 1000 frames and 822 us of
+HUD drawing per frame, about 7.8 ms per redraw; that block averaged 45.5 fps.
+In the same series, the menu-heavy dev-23 block that cycles rings and
+configuration averaged 30.3 fps with 10 redraws per 1000 frames and 80 us of
+drawing per frame. The earlier 1.0.13
+device log, with the old four-tab HUD, recorded about 166 redraws per 1000
+frames and 700 us per frame, about 4.2 ms per redraw, while the game ran at
+about 59.6 fps. The HUD has no time-based animation, so `hud_tick()` now keeps
+a snapshot of `g_hud_st` and `g_itens` and draws only when the state, the
+language or an explicit `g_hud_forcar` request changes. The FPS counter
+changes once per second and therefore still triggers one redraw per second in
+an otherwise static screen. In the final 1.5.8 runs (`navegacao-v3`,
+`quit-custom-v2`, `startselect-v1`), static blocks record 0 redraws per 1000
+frames, and blocks with screen changes record 16 to 33; the busiest block, in
+`startselect-v1`, reports 254 us of HUD drawing per frame. `quadro: ...
+redraws por 1000 quadros` and `hud: desenho ... us por quadro` report the
+actual rate and cost. The 1.6.0 device log of 16/12 (performance section above)
+measured the new screen: across 69 blocks with `quadro:` and `hud:` lines, 28
+blocks redrew, at most 23 redraws per 1000 frames, drawing cost 0 to 103 us per
+frame and reading the state 0 to 9 us. The remaining `resto` reached 137 us.
+The 1.6.2 diagnostic device log is the first device run that ties a redraw to a
+`lento-pior` line. Its slowest frame is 50,471 us with `hud 4423` (4.4 ms inside
+the redraw) and `resto 28231`; the 15 blocks that redraw report 6 to 23 redraws
+per 1000 frames and an average `hud:` drawing cost of 30 to 104 us per frame,
+while the 10 blocks before the menu opened report 0 redraws and 0 us. All 15
+redraw blocks show a worst frame above the 16.7 ms budget: the 50,471 us frame
+and 14 frames of 17,094 to 17,216 us, each with `hud` 4,393 to 4,487 us and
+`resto` 4,504 to 4,631 us. The two other `lento-pior` entries, 33,810 us at
+boot and 24,215 us, have `hud 0`. The 25 `lento:` lines sum to 61 frames
+flagged by the diagnostic test (`total` at or above 18,500 us or `resto` at or
+above 2,500 us); the release build has none of these lines.
 
 The exefs of the `.cia` comes out compressed (`EnableCompress: true` in
 `project.rsf`), so looking for text inside it with an editor, `grep` or `strings`
@@ -386,15 +753,20 @@ comes up, exactly as in 1.1.0.
   SELECT path writes in the log that it was asked for, so the card tells which
   screen came up.
 
-The bottom screen does not go back to the HUD when those 2400 ms end. It keeps
-the Triforce, static, while the game is still on its own logo, title screen and
-file select, because in that phase the game's RAM has no hearts, no room and no
-inventory: `oracle_read_hud_state()` rejects it, and a HUD there would be a panel
-of numbers that do not exist. The HUD takes over on the first plausible read of
-that RAM (hearts between 3 and 20) held for 1 s, and it does not give the screen
-back in that session. While the Triforce is up nothing redraws, so it costs one
-buffer swap at the end of the splash and nothing per frame; touch, **L** and **R**
-are ignored, so the menu cannot be edited blind.
+When the 2400 ms end, the bottom screen does not simply return to the
+gameplay HUD. It stays on the static Triforce while the game shows its logo,
+title, file select and intro. On Ages, `hud_tick` now uses `wGameState`
+(`$C2EE`) instead of guessing: 0 is reset/initialize and 1 is loading a room,
+and neither counts; 2 is gameplay and 3 is a cutscene. Once one of those is
+combined with a plausible HUD RAM read, the bottom switches to ITEMS, and the
+gameplay-seen mark stays set. The plausible-RAM-for-20-seconds fallback remains
+only as a last resort: it brings the panel up but does not mark gameplay as
+seen. After gameplay has been seen, `wGameState=0` re-arms the Triforce, which
+is how both the port's QUIT and the original Save and Quit option return the
+bottom to the Triforce. While the Triforce is up, the HUD menu controls do not
+intercept input; the keys go to the game, so START can skip the intro and the
+player can choose a file, and no HUD menu opens over the title or file select.
+The L+R diagnostic combo still works because it is handled before this gate.
 
 ## Log panel on the bottom screen
 
@@ -458,12 +830,197 @@ that the rendered strip is equal to the reference text in each game.
 The wide build (1.5.9) has not been run on a device yet; the validation section
 above records what the Azahar run covers and what remains extrapolated.
 
+The 1.6.0 HUD and the frame-pacing fixes were measured on the device on 16/12
+(see the performance section above): the log has 65 gameplay blocks at 59.4 to
+60.6 fps, all with `drop 0`, and the release build has no `lento` lines. The
+1.6.1 release was uploaded to the SD on 16/12 at 21:51 and `lr_swap=1` was
+written to `/3ds/oracle/hud.cfg` at 21:54. That `.cia`, `.3dsx`, `LEIA-ME-1.6.1.txt`
+and `hud.cfg` were downloaded back from the SD and matched the recorded
+SHA256 hashes.
+
+On 17/12 at 14:22 the SD was reachable again. The old 1,698 B
+`LEIA-ME-1.6.1.txt` (SHA256 `865594BC1B55AA1731F8A868ADD5EF7C852A6678DB9D1B3EAE9F6CA41AC64CB4`)
+was downloaded first, then replaced with the revised 1,900 B version (SHA256
+`097616C35EB979AE304EE51DF06AA579B1E36BDDB166D96CD3998F3970C64535`) that warns
+that L+R also schedules the 12-frame dump (4,493,520 B) and can stall the picture.
+The `oracle_of_ages_1.6.1-diagnostico.cia`, `.3dsx`, `.smdh` and
+`LEIA-ME-1.6.1-diagnostico.txt` were copied to `/Roms e cia/` on 17/12 at 14:22
+and each one was downloaded back and matched the local SHA256. The upload log,
+the remote listings and the downloaded-back copies are in
+`C:\dev\out\albw-redesign\harness\out\sd-verify-1.6.1-diag-2026-12-17\`. The
+remote `hud.cfg` still holds 63 B with `lang=EN | quality=1 | pan=0 | lr_swap=1`.
+At 14:22 the remote `sdmc:/gbrt-boot.log` (31,293 B, SHA256
+`741A8D6856479913863999B9E7D9AD096E855D951F2832422A1AD9DEFA4E4FB1`) was still the
+same 16/12 1.6.0 log: it boots with `Dec 16 2026, 14:56:27`, reads a 3-key config
+and has zero `tecla:` lines. So at 14:22 the diagnostic files were on the SD and
+the last observed boot was still 1.6.0; no run of the diagnostic build had been
+seen yet.
+
+The raw-bit record is no longer missing, but the physical mapping is still open.
+The 1.6.2 diagnostic log described below has 15 `tecla: L/R menu` lines with the
+raw HID bit and the screen it opened. That proves which raw bits the console
+reports and which screen the port opens for them; it does not prove which
+physical key produced each bit, because the log does not name the key. The
+decisive test is 1.6.4 on the device with `lr_swap=0` and the pink active footer:
+press physical L and physical R, look at which footer button turns pink, then
+exit through HOME and copy `sdmc:/gbrt-boot.log`. If physical L opens ITEMS, the
+unit inverts the bits and the cfg goes back to `lr_swap=1`. The worst single
+frame on the device now has a `lento-pior` measurement: 50,471 us in the 1.6.2
+diagnostic log, with `hud 4423` and `resto 28231`. The audio latency at name
+entry still has no direct device measurement: the queue and ring counters say
+how much audio is buffered, not when a particular beep reaches the speaker. The
+1.6.2 blanking has now been seen on the device too: the 1.6.2 diagnostic log has
+12 LCD-off holds of 63 to 482 ms, each closed by a `video: LCD religado ... apos
+N ms` line.
+
+At 17/12 14:38 the device booted release 1.6.1 and the log was retrieved at
+14:49: 64 lines, 4,614 B, SHA256
+`365D421FECE8FED57348416674C667953787EDF4C860C6B1E948738C5FE9D234`. It ran 58.47 s,
+reached the overworld and the menus, and ended with `fim: 1748 quadros, 64
+linhas de log`. That release has no `video:` or `lento:` lines; it only shows the
+audio ring (1 to 427 samples, 0 to 13 ms), the DSP queue (1,024 to 1,536 frames,
+31 to 46 ms), zero drops and 59.8 fps. It has only `L/R menu` presses, no
+closed-menu `L/R jogo`, so it does not satisfy the raw-key test. The freeze
+reported at 14:38 is not marked in that log, because the release prints no
+LCD-off lines; the 1.6.2 diagnostic later reproduced the LCD-off holds in the
+same new-game flow.
+
+The 1.6.2 diagnostic (LENTO plus the new `video:` lines) ran in Azahar on 17/12
+at 15:44. Its 99-line log (SHA256
+`6F179EF8DCC4C080F9EE62CC5D04089E06FA174C241F2E332E601B2050B3DC96`) records eight
+LCD-off holds: 242, 438, 246, 334, 113, 53, 187 and 41 ms. The separate top
+screen watcher saw black for 0.49, 0.25, 0.31, 0.11, 0.06 and 0.22 s in the same
+order as the 438, 246, 334, 113, 53 and 187 ms holds; the 242 ms hold ended
+before the first visible frame and fell inside the initial 2.71 s black window,
+and the 41 ms hold was shorter than the 30 ms sampling. The saved crop
+`topo-preto-01.png` is pure black during the 438 ms hold. These are Azahar
+numbers, not device numbers. The run ended with **L+R**, so its `perf:` blocks
+are polluted by the 12-frame dump and save; its audio lines (`anel 8191`, `249
+ms de som parado`, `fila do dsp 0`) are Azahar host artifacts. The evidence is
+archived at `C:\dev\out\albw-redesign\builds\1.6.2-diagnostico\` with the
+diagnostic `.cia`, `.3dsx`, `.smdh`, `LEIA-ME-1.6.2-diagnostico.txt`, the log,
+the watcher log and the crop.
+
+The 1.6.2 release was compiled on 17/12 at 16:01: `.3dsx` 20,618,388 B (SHA256
+`05FDE8633424223A3A333AE2E808DA4849591D7256DD114B12B73D7BAE8D76B7`) and `.cia`
+9,376,704 B (SHA256
+`051A8BABA97AD96EE2769654C27E447FD6D4219943FEEAADD0818D10FC19B3BC`). Its
+`LEIA-ME-1.6.2.txt` and `SHA256SUMS.txt` remain at
+`C:\dev\out\albw-redesign\builds\1.6.2\`; the compiled binaries were removed
+on 20/12/2026. The
+release build has `GBRT_LENTO_BUILD=OFF`, so it carries the blanking code
+without the LCD-off/on `video:` lines (the two setup lines still print). It was
+smoke-tested in Azahar on 17/12 at 16:13 with
+the same new-game flow and the top watcher: `RESULTADO: OK`. The watcher saw the
+initial black window (2.67 s, before the first visible frame) and five more
+black intervals (0.48, 0.27, 0.36, 0.16 and 0.06 s), each returning to the
+picture by itself. The six saved crops are byte-identical pure black (SHA256
+`718D6BA13457F860D1D0A0FF580FCB16EB5D9B4096D6F1D84C7B1A5ED50AF222`); the final
+capture shows the ITEMS page and the intro text. The 1.6.2 release logs no
+LCD-off/on `video:` lines (only the two setup lines), so these intervals cannot
+be tied to LCD-off timestamps in a log. The
+run's `perf:` blocks (44.3 and 33.9 fps), its `anel 8191` and `fila do dsp 0`
+audio lines and the 34 FPS shown in the capture are not build evidence: the
+watcher's 30 ms screenshots plus the end-of-run **L+R** dump loaded the Azahar
+host. The 58-line boot log ends at `despejo: gravando 12 quadros e o log`, with
+no `fim`; the harness closed the window 6 s after L+R. The evidence is in
+`C:\dev\out\albw-redesign\harness\out\cutscene-1.6.2-release\` and
+`C:\dev\out\albw-redesign\harness\out\watch-top-release.log`. The 1.6.2 release
+and diagnostic files were uploaded to `/Roms e cia/` on 17/12 at 16:28 and all
+eight were downloaded back and matched the local SHA256 (`RESULTADO: OK` in
+`C:\dev\out\albw-redesign\harness\out\sd-verify-1.6.2-2026-12-17\upload.log`).
+The device ran the 1.6.2 diagnostic build (LENTO plus `video:`) and its log was
+retrieved: `C:\dev\out\albw-redesign\harness\out\device-after-1.6.2\gbrt-boot.log`,
+22,562 B, 303 lines, SHA256
+`444F54FA3CCE31A0CA4A1102815BBF3DBEB022ADF2739B372C7EE1004C35C355`, with the matching
+63 B `hud.cfg` (`lr_swap=1`) beside it. The boot line is `Dec 17 2026, 15:41:51`
+(console clock); the log has 25 `perf:` blocks of 300 frames, 7,430 frames in
+all, and ends with `fim: 7430 quadros, 303 linhas de log`. Every block reports
+`drop 0` and the rates are 59.4 to 59.8 fps. It records 12 LCD-off holds of 250,
+435, 249, 315, 112, 168, 100, 181, 114, 63, 183 and 482 ms, each followed by a
+`video: LCD religado ... apos N ms` line. The `anel`, `fila do dsp` and `taxa`
+ranges are in the performance section; `sd: despejo` is 0 in all 25 blocks. Its
+15 `tecla: L/R menu` lines are 6 raw `0100 (R)` presses opening GEAR and 9 raw
+`0200 (L)` presses opening ITEMS, all `swap 1`, with four consecutive
+`0200 (L) -> ITEMS` in a row; there are no `jogo` lines. The 25 `lento:` lines
+flag 61 frames, and the 17 `lento-pior` lines have the 50,471 us worst frame
+(`hud 4423`, `resto 28231`) and 14 frames of 17,094 to 17,216 us (`hud` 4,393 to
+4,487 us). The run ended with `fim` and no L+R dump. Only the diagnostic 1.6.2
+build ran on the device; the 1.6.2 release was not booted there.
+
+The 1.6.3 release was compiled on 17/12 at 17:12-17:13: `.3dsx` 20,618,388 B (SHA256
+`9F9AA66876FEA327B98A333281E134B13667A4357016D08FEADC9127DE875176`) and `.cia`
+9,376,704 B (SHA256
+`93EE472B7A9334F92195571A2C235033F2226B36BCC08F262F64886A7B9AA842`). It is archived
+at `C:\dev\out\albw-redesign\builds\1.6.3\` with `LEIA-ME-1.6.3.txt`,
+`SHA256SUMS.txt` and `hud-1.6.3.cfg`. It changes only the footer palette (pink
+active button with white text, purple inactive button with cream text; see the
+design section) and moves this unit's `hud.cfg` to `lr_swap=0`; the order and
+the touch targets stay GEAR left, ITEMS right. The 18 host renders are in
+`C:\dev\out\albw-redesign\render-1.6.3\`. The footer colors are asserted by
+`hud_ages_test.c`; the suite's archived 1.6.4 run reports 45 PASS and no failure,
+and the test file has not changed since the pink assertions were added before the
+1.6.3 build. 1.6.3 was uploaded to `/Roms e cia/` on 17/12 from 17:15:12 and
+verified at 17:16:31 with `hud.cfg` (`lr_swap=0`); all five items were downloaded
+back and matched, and the log ends with `RESULTADO: OK` in
+`C:\dev\out\albw-redesign\harness\out\sd-verify-1.6.3-2026-12-17\upload.log`. It has
+no Azahar run and no device run: the SD log downloaded before the 1.6.4 upload
+was still the 1.6.2 diagnostic one with the same SHA256, so 1.6.3 was never
+booted.
+
+The 1.6.4 release was compiled on 17/12 at 21:36-21:38: `.3dsx` 20,617,900 B
+(SHA256 `ED137506E5AFC86A8C6058B0240CDDCA801A2E5382E4CDD75984B0B16C332E15`) and
+`.cia` 9,376,704 B (SHA256
+`1715704078F47137A5F42923F4E00303437FDBA02C53FE9C517406D1AFA89955`); both match
+`SHA256SUMS.txt` in `C:\dev\out\albw-redesign\builds\1.6.4\`, archived with
+`LEIA-ME-1.6.4.txt` and `hud-1.6.4.cfg` (`lr_swap=0`). It removes the rupee gem
+and counter from the top band of the bottom HUD; the change, the `hud_ages_test`
+run (45 PASS, 0 failures, log in
+`C:\dev\out\albw-redesign\harness\out\host-tests-1.6.4\hud_ages_test-1.6.4.log`)
+and the render diff against 1.6.3 are in the design section. The full host
+suite (`build-host-tests.sh`) was rerun on the same 1.6.4 sources at 17/12
+23:37: 21 sections, all passed, exit 0, in
+`C:\dev\out\albw-redesign\harness\out\host-tests-1.6.4\suite-host-1.6.4.log`.
+It was uploaded to `/Roms e cia/` on 17/12 at 22:54:39-22:55:08 with `hud.cfg`
+(`lr_swap=0`), all five items were downloaded back and matched, and the upload
+log ends at 22:55:53 with `RESULTADO: OK` in
+`C:\dev\out\albw-redesign\harness\out\sd-verify-1.6.4-2026-12-17\upload.log`. The
+`gbrt-boot-device-pre-1.6.4.log` copy taken in that same upload is still the
+1.6.2 diagnostic log. **The 1.6.4 device test had not been run when these notes
+were written**: install `oracle_of_ages_1.6.4.cia` (same title ID, the save is
+untouched), open the menu, confirm ITEMS is pink with white text, GEAR is purple
+with cream text and the top band has no rupee, then press physical L and
+physical R and see which footer button turns pink. With `lr_swap=0`, physical L
+must open GEAR (left) and physical R must open ITEMS (right); if L opens ITEMS,
+the unit reports the bits inverted and `hud.cfg` goes back to `lr_swap=1`. Exit
+through HOME; with the FTPD open, run
+`C:\Users\victo\AppData\Local\Programs\Python\Python312\python.exe C:\dev\out\albw-redesign\harness\pega-log-1.6.4.py`.
+It downloads `gbrt-boot.log` and `hud.cfg`, compares the log SHA256 with the
+1.6.2 diagnostic one and only archives into
+`C:\dev\out\albw-redesign\harness\out\device-after-1.6.4\` when the log is new;
+it also checks `lr_swap=0`, the `fim:` line and the `tecla: L/R menu` lines. A
+manual copy works too: the boot line must be newer than
+`Dec 17 2026, 15:41:51` and the log must read `lr_swap=0`.
+
+The 1.6.1 LENTO diagnostic `.3dsx` was validated in Azahar on 16/12: see the
+117,106 us worst frame, the 91,785 us SD save and the 133,819 us L+R dump frame
+in the performance section. Its evidence logs,
+`LEIA-ME-1.6.1-diagnostico.txt` and checksums remain at
+`C:\dev\out\albw-redesign\builds\1.6.1-diagnostico\`; the
+`oracle_of_ages_1.6.1-diagnostico.cia`, `.3dsx` and `.smdh` were removed on
+20/12/2026. It was uploaded to
+`/Roms e cia/` on 17/12 at 14:22 and verified by downloading it back. The 1.6.1
+diagnostic has the same version and title ID as the 1.6.1 release, so installing
+it replaces the release until the release is installed again.
+
 The orientation of the top screen framebuffer (90 degree rotation and the line
 mirror) is implemented as `idx = (x*240 + (239-y))*3`, with 3 bytes B,G,R.
 That is only confirmed by running `video_test.3dsx`: it draws a white "L" in the
 top left corner and colored squares in the corners, so any rotation or channel
 swap shows up in the first screenshot.
 
-Reference artifacts in `C:\dev\out\3ds\`:
-`video_test.3dsx`, `video_test.smdh`, `reference_top.png` (how the screen should
-look) and `reference_top.mjs` (script that generates that reference).
+Reference artifacts in `C:\dev\out\3ds\`: `reference_top.png` (how the screen
+should look) and `reference_top.mjs` (script that generates that reference).
+The `video_test.3dsx`, `video_test.smdh` and `video_test_stripped.elf` files
+were removed on 20/12/2026 with the other old binaries; the test source remains
+at `test/video_test.c`.

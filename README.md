@@ -23,7 +23,7 @@ screens in use: top screen = the game at 3/2 scale (240x216 at (80,12), black
 border), or, with the opt-in wide build (`-DGBRT_VIEW_W=240`), the PPU's 240
 columns filling the whole 400x240 at 5/3 (400x240 exact, no distortion; each
 native pixel becomes a 2 or 1 px block per axis); bottom screen =
-a live HUD with inventory / items / rings. At startup both screens show a
+a live HUD with inventory, a read-only gear overview and a map. At startup both screens show a
 Triforce splash, with nothing else on the screen, and the bottom screen keeps
 the Triforce while the game is still on its own logo, title screen and file
 select; the HUD only takes over once the game has actually started (the first
@@ -33,17 +33,22 @@ while the app starts). See [`platform3ds/`](platform3ds/) for the
 backend, the build script and the full walkthrough.
 
 The 3DS loop advances exactly one Game Boy frame per VBlank, even while the game
-has its LCD off, the audio path keeps 33 ms of latency instead of 176 ms, and
-nothing writes to the SD card while the game runs (the log is flushed on exit and
-on **L+R**). All three come from one device log: a room transition that runs with
-the LCD disabled used to batch nine emulated frames into one call (58.0 fps,
-127 ms of CPU inside a single `gb_run_frame`, 176 ms of audio delivered at once),
-and the periodic log flush inside the frame cost 6 to 16 ms, which dropped a
-VBlank and emptied the audio queue. The
-runtime now stops the emulated CPU at the frame budget and the loop waits for the
-VBlank every turn, with the trade-off that the 0.436 s the game spends with the
-LCD off shows the last frame frozen (a real GBC blanks the screen there). The
-numbers, the host simulation of the audio ring and what is still unconfirmed on
+has its LCD off; since 1.6.2 the top screen blanks to black during those
+LCD-off windows instead of freezing the last frame, matching a real GBC. The
+audio path holds 31 to 46 ms in the device's DSP queue instead of delivering
+176 ms at once, and the log no longer writes to the SD card during ordinary
+play: it stays in RAM and is flushed on exit or on **L+R**. L+R also writes 12
+diagnostic frames to `sdmc:/gbrt-dump/`; that dump is much heavier than the log
+flush and can stall the picture for several frames. The frame pacing and audio
+fixes come from one device log: a room transition that runs with the LCD
+disabled used to batch nine emulated frames into one call (58.0 fps, 127 ms of
+CPU inside a single `gb_run_frame`, 176 ms of audio delivered at once), and the
+periodic log flush inside the frame cost 6 to 16 ms, which dropped a VBlank and
+emptied the audio queue. The runtime now stops the emulated CPU at the frame
+budget and the loop waits for the VBlank every turn; the 0.436 s the game
+spends with the LCD off is still 0.436 s of real game time, and the top screen
+is black for that interval (a real GBC blanks the screen there). The numbers,
+the host simulation of the audio ring and what is still unconfirmed on
 hardware are in [`platform3ds/README.md`](platform3ds/README.md#audio-the-ring-the-rate-and-the-measured-latency).
 
 **This repository ships no game data.** You bring your own ROM and the
@@ -52,11 +57,14 @@ locally:
 
 1. `git submodule update --init --recursive`
 2. Apply the runtime patch to the `gbrecomp` submodule. It is the diff of the
-   port against the pinned submodule commit (`9b6cb75`), 11 files, and it applies
-   clean:
+   port against the pinned submodule commit (`9b6cb75`), 11 files, 4,276
+   insertions and 184 deletions (215,328 B, SHA256
+   `5FFC55EE0375B6FAC62C4890439CFCFBCED73373EE8E15C941EBA457255B2246`). It was
+   regenerated on 17/12 and `git apply --check` passes on a clean worktree at
+   `9b6cb75`:
 
    ```bash
-   cd gbrecomp && git apply ../patches/gbrecomp-port-15-12-2026.diff && cd ..
+   cd gbrecomp && git apply ../patches/gbrecomp-port-17-12-2026.diff && cd ..
    ```
 
    It carries both the runtime changes and one recompiler fix: the OAM DMA
@@ -81,18 +89,20 @@ Details, prerequisites and the exact patch order: [`platform3ds/README.md`](plat
 
 Nothing leaves the console. The 3DS build has no network code (no socket, no
 netplay, no HTTP client), there is no telemetry and no analytics anywhere in the
-port, and these four paths are the only things it touches on the card:
+port, and these are the only paths it touches on the card:
 
 | path | what |
 |---|---|
-| `sdmc:/3ds/oracle/oracle_of_<game>.gbc.sav` | your save file: the 8 KB of battery RAM, written when the game saves |
-| `sdmc:/3ds/oracle/hud.cfg` | the three HUD preferences (language, quality, pan), written when you change one |
+| `sdmc:/3ds/oracle/oracle_of_<game>.sav` | your save file: the 8 KB of battery RAM, written when the game saves |
+| `sdmc:/3ds/oracle/hud.cfg` | the HUD and input preferences (language, quality, pan and lr_swap); the app rewrites it when a setting changes |
 | `sdmc:/gbrt-boot.log` | the boot log, rewritten on every start |
+| `sdmc:/gbrt-dump/` | diagnostic frames written only when you press L+R: 12 q and 12 topo files, 4,493,520 B per press |
 
-Delete any of them and the app rebuilds it on the next run; none of them is
-needed to boot. The backend also implements save states (`state.bin`, same
-folder, same format as the desktop platforms), but the app has no button wired
-to them yet, so the file is never created today.
+Delete the save, config or log and the app creates a fresh one next time (deleting
+the save discards your progress); the dump folder is only written when you press
+L+R. None of these files is needed to boot. The backend also implements save
+states (`state.bin`, same folder, same format as the desktop platforms), but the
+app has no button wired to them yet, so the file is never created today.
 
 ## Screenshots
 
@@ -379,6 +389,8 @@ Both are 1,048,576 bytes (1 MB), MBC5+RAM+BATTERY, CGB-only.
 ├── .gitmodules                # gbrecomp submodule pointer
 ├── .gitignore                 # blocks ROMs and generated rom.c artifacts
 ├── gbrecomp/                  # shared submodule → sp00nznet/gb-recompiled
+├── patches/                   # runtime patch for the submodule (17/12) plus the older 15/12 diff
+├── platform3ds/               # 3DS port: backend, HUD, build script, tests and evidence
 ├── roms/                      # gitignored: drop your own ROMs here
 ├── ages/
 │   ├── CMakeLists.txt              # regenerated by gbrecomp; one-line path fix needed

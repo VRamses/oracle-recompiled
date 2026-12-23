@@ -1,15 +1,17 @@
 # Bottom screen HUD (New 2DS XL)
 
 Renderer of the bottom screen HUD, isolated from the game and from the console: `hud.c`
-receives a linear RGB565 framebuffer and a `hud_state_t` and draws the full panel;
-`hud_itens.c` turns the same framebuffer into the four-tab menu (ITEMS, MAP, SAVE and
-CONFIG). Both draw with their own primitives, from `hud.c`: no libctru, no image library,
-no ROM. Only libc. `hud.c` includes `stdio.h` for `snprintf` formatting only; the drawing
-itself never goes through stdio.
+receives a linear RGB565 framebuffer and a `hud_state_t` and draws the full panel.
+Oracle of Ages uses `hud_ages.c` (ITEMS default, RINGS subpage, read-only GEAR,
+MAP button and CONFIG; see "Ages menu" below). Oracle of Seasons still uses `hud_itens.c`, the
+four-tab menu (ITEMS, MAP, SAVE and CONFIG). Both draw with their own primitives, from
+`hud.c`: no libctru, no image library, no ROM. Only libc. `hud.c` includes `stdio.h`
+for `snprintf` formatting only; the drawing itself never goes through stdio.
 
 The screen is also bilingual. Every visible label goes through `hud_str()`
 (`hud_i18n.c`), English is the factory default and Portuguese is the second language,
-chosen on the CONFIG tab. The choice is stored in `sdmc:/3ds/oracle/hud.cfg`, and the HUD
+chosen on the CONFIG tab. The choice is stored in `sdmc:/3ds/oracle/hud.cfg` (which also
+carries `quality`, `pan` and the backend-only `lr_swap`), and the HUD
 never touches the SD card: the caller (`platform_3ds.c`) reads and writes the file and
 only calls `hud_lang_get()` / `hud_lang_set()`.
 
@@ -31,7 +33,9 @@ The test on the PC (`hud_preview.c`) generates a 24-bit 320x240 BMP for inspecti
 | `build-hud.sh` | compiles with the mingw64 gcc, runs it and leaves the BMPs in the folder |
 | `hud_preview.bmp` | generated output (320x240, 24 bits, 230454 bytes) |
 | `hud_mundo.bmp` | generated output of the overworld (same format and size) |
-| `hud_itens.h` / `hud_itens.c` | four-tab menu of the bottom screen (ITEMS, MAP, SAVE, CONFIG): public geometry in the .h, drawing, top strip, hit-test, navigation and the equip rule in the .c |
+| `hud_itens.h` / `hud_itens.c` | Seasons four-tab menu of the bottom screen (ITEMS, MAP, SAVE, CONFIG) and shared `hud_itens_state_t`: public geometry in the .h, drawing, top strip, hit-test, navigation and the equip rule in the .c |
+| `hud_ages.h` / `hud_ages.c` | Ages bottom screen: palette and design from the original Start menu; ITEMS default, RINGS as ITEMS subpage, read-only GEAR, MAP button, CONFIG, pause and exit confirmation. `HUD_AGES_TELA_PADRAO` is `HUD_AGES_ITENS` |
+| `hud_ages_test.c` | host test of the Ages menu: default equals explicit ITEMS, ITEMS/GEAR/RINGS/MAP render differently, footer colors, GEAR read-only sweep, CONFIG modal, touch hit targets, RINGS paging and NO RING, pause and no ghost MAP area on the map screen |
 | `hud_item_names.h` / `hud_item_names.c` | name of each item id (0 to 103), generated from `treasure.s` of the disassembly |
 | `hud_item_icons.h` / `hud_item_icons.c` | 16 x 16 icon and palette of each id, generated from `spr_item_icons` and `treasureDisplayData`. Do not edit by hand |
 | `hud_itens_preview.c` | `main` that writes the six menu screens: `hud_itens.bmp`, `hud_itens_seasons.bmp`, `hud_itens_mapa.bmp`, `hud_itens_salvar.bmp`, `hud_itens_config.bmp` (English) and `hud_itens_config_pt.bmp` (Portuguese) |
@@ -234,7 +238,12 @@ The test pins the sequence in both languages: with the worst case of the text pa
 before the rings block starts, the rings block ends before the FPS starts, and the FPS
 still ends before the right margin.
 
-## How the backend uses it today (implemented)
+## How the backend uses the Seasons tabs today (implemented)
+
+The Ages backend uses the same integration points with `hud_ages.c` instead of
+`hud_itens.c`; the `HUD_AGES_*` state and the menu loop live in `platform_3ds.c`. The
+rest of this section describes the Seasons four-tab path, still compiled when
+`ORACLE_JOGO=1`.
 
 `platform3ds/platform_3ds.c` integrates the bottom screen in three ways: the drawing (10
 times per second), the touch (every frame, only when the panel delivers a new touch) and
@@ -244,9 +253,9 @@ the config file (once at boot and on every language, audio or pan change).
    `hud_itens_render()` with a zeroed state, so that the bottom screen is not born with
    garbage. The `consoleInit(GFX_BOTTOM, NULL)` is gone.
 2. Still at init, and before the first render, `hud_cfg_le()` reads
-   `sdmc:/3ds/oracle/hud.cfg` and applies `lang`, `quality` and `pan`. A missing file is
-   not an error: it logs `cfg: sem ..., ingles de fabrica` and the screen stays in
-   English.
+   `sdmc:/3ds/oracle/hud.cfg` and applies `lang`, `quality`, `pan` and the backend-only
+   `lr_swap`. A missing file is not an error: it logs
+   `cfg: sem ..., ingles de fabrica` and the screen stays in English.
 3. At the end of `gb_platform_render_frame()`, `hud_tick()` runs at most 10 times per
    second (not at 60): it re-reads the WRAM, updates `g_itens` and draws the tabs in
    `g_hud_px` (320x240 RGB565 in `.bss`, 153,600 B), converts and swaps the bottom
@@ -273,7 +282,123 @@ hud_to_gsp_bgr8(gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL),
 gfxScreenSwapBuffers(GFX_BOTTOM, false);
 ```
 
-## Tab menu: ITEMS, MAP, SAVE and CONFIG
+## Ages menu: GEAR read-only, RINGS inside ITEMS (builds 1.6.0 and 1.6.1)
+
+Oracle of Ages does not use the four-tab menu below. It draws `hud_ages.c`; the
+four-tab path remains the Oracle of Seasons menu, chosen at compile time by
+`ORACLE_JOGO` in `platform_3ds.c`.
+
+- **Face and default.** ITEMS is the main face and the resting state of the bottom
+  screen (`HUD_AGES_TELA_PADRAO` = `HUD_AGES_ITENS`). Its palette and design follow
+  the original Ages Start menu: cream panel, purple chain border, item grid and a
+  description strip. The top band, action cards and the two-button footer follow the
+  ALBW bottom screen's information layout and button roles, not its art. ITEMS
+  remains the default, as the user confirmed.
+- **GEAR is read-only.** The left footer button opens GEAR, which summarizes A/B
+  equipment, sword and shield levels, hearts, essences and heart pieces, plus a ring
+  status block (count, active ring and box). It is an adaptation of ALBW Gear's
+  read-only role: cards and rows have no hit target, and no d-pad or face button
+  changes equipment on GEAR. The lower-left progression rows stand in for ALBW
+  Gear's progression roles; the original Ages START has no equivalent single screen.
+- **RINGS is a subpage of ITEMS.** The RINGS button in the top band (and SELECT)
+  enters RINGS from ITEMS; ITEMS in the top band (and SELECT) returns, and the footer
+  keeps ITEMS active across both. RINGS combines the 5-ring box and active-ring
+  marker of the original START ring subscreen (subscreen 1 of `MENU_INVENTORY`) with
+  a paginated list of acquired rings adapted from Vasu's appraisal menu
+  (`MENU_RING_APPRAISAL`, opened by `vasu_openRingMenu`, all 64 rings). It shows real
+  32x32 ring art, 12 entries per page (6x2), PREV/NEXT, NO RING and the active
+  marker. Entering RINGS focuses the active ring when it is among the obtained rings;
+  leaving clears the subpage state. Merging the START ring box with the Vasu gallery
+  under ITEMS is a port decision, not the original hierarchy.
+- **Footer and top band.** The footer holds GEAR and ITEMS. To the top are MAP (not
+  on the map screen itself), a CONFIG button only on GEAR, and an ITEMS/RINGS toggle
+  on ITEMS and RINGS. The footer is a persistent pair; in ALBW, Gear and Items are
+  map subscreen openers and inside either screen the footer is replaced by `B Close`.
+  The persistent footer and the ITEMS default are deliberate adaptations because
+  ALBW defaults to the map.
+- **Buttons and touch.** With the menu closed, R or SELECT opens ITEMS, L opens
+  GEAR, and a touch on the GEAR, ITEMS, RINGS or MAP region opens the menu at that
+  target. Inside the menu, L shows GEAR, R shows ITEMS, and SELECT toggles ITEMS and
+  RINGS (closing CONFIG first; closing the menu on GEAR or MAP). B closes CONFIG
+  first, then the menu. In ITEMS the d-pad selects a slot, A or X assigns the
+  selected item to button A, Y assigns it to button B, and touching the `X A` or
+  `Y B` card does the same; touching a grid cell only selects it. The on-screen hint
+  is `A/X:A B/Y:B TAP:CARD SEL:RINGS` (PT: `A/X:A B/Y:B TOQUE:CARTAO SEL:ANEIS`):
+  touching the cards equips, touching a grid cell only selects, and SELECT opens the
+  RINGS subpage while the menu is open. With the menu closed, SELECT first opens
+  ITEMS; a touch on the top RINGS button opens RINGS directly. In RINGS, A equips the
+  selected ring, or unequips it if it is already
+  active; X/Y change page; touching a list entry does the same as A; touching an
+  occupied ring-box slot makes that ring active, or clears it if it is already active;
+  NO RING clears the active ring. Cards, grid cells and box slots require the menu to
+  be open; their visible positions on the closed HUD only open the menu.
+- **CONFIG.** CONFIG opens only from the top button on GEAR. The screen keeps the
+  GEAR title while its content shows CONFIG; the footer stays visible but inert.
+  Only the top CONFIG button and the three config rows hit-test: language EN/PT,
+  audio quality ON/OFF and stereo pan ON/OFF. The d-pad moves and applies; B closes
+  CONFIG and returns to GEAR.
+- **L/R hardware swap (1.6.1).** On a unit whose shoulder bits arrive inverted,
+  `lr_swap=1` in `sdmc:/3ds/oracle/hud.cfg` makes physical L open GEAR (left) and
+  physical R open ITEMS (right); the default `0` keeps the normal bit mapping. The
+  footer order, the touch targets, the L+R log flush and the in-game buttons do not
+  change with the flag. Each L/R press logs
+  `tecla: L/R jogo|menu <mask> (<label>) -> <screen> (swap <0|1>)`, with the raw HID
+  mask (`KEY_L=0200`, `KEY_R=0100`). This is an input setting in the backend, not a HUD
+  drawing setting; `lr_swap` has no CONFIG row.
+- **Map.** MAP is not a tab and never a default face. It has its own button in the
+  top band and remains reachable without closing the menu; from the map screen the
+  footer stays touchable. Touching the same MAP button on the closed gameplay HUD
+  opens the menu directly on the map screen. The map is a separate screen opened by
+  SELECT in the original; the port keeps SELECT for ITEMS and uses the MAP button.
+  While any port menu screen or the pause is open the game loop is paused and the
+  top screen stays on its last frame.
+- **Original save menu and intro gate.** START+SELECT is passed to the game and
+  opens the original `MENU_SAVEQUIT` (Save and Continue, Save and Quit). START alone
+  opens the port pause. Both menu entries respect the original gate in
+  `b2_updateMenus`: START and SELECT have no effect until
+  `GLOBALFLAG_INTRO_DONE` is set, which the game does at the end of the intro. A
+  fresh save cannot open START or START+SELECT before that; the test fixture
+  `w44sav1-intro.sav` contains the flag only so the save menu can be reached. This
+  is original-game behavior, not a port restriction.
+- **Pause and QUIT.** The port pause has CONTINUE and QUIT. The custom QUIT does
+  not ask the game to save; it asks for confirmation, then resets the emulated
+  console, writes `wGameState=0`, restarts the game from its intro and returns
+  the bottom to the Triforce until gameplay begins again. CONTINUE just closes
+  the pause. A tap on QUIT already arms the confirmation, and a second tap quits;
+  A on QUIT arms it and a second A confirms. The original Save and Quit resets
+  through the game; the port detects the resulting `wGameState=0` and re-arms the
+  Triforce the same way. This path is separate from the original save operation.
+- **Design decision.** The ALBW study records a recommendation of a permanent map
+  base with a Gear/Items footer. The port deliberately keeps ITEMS as the resting
+  face, makes GEAR a read-only board and puts RINGS under ITEMS, per the user's
+  direction. The palette and frame come from the original Ages START; the
+  arrangement follows the ALBW bottom screen's roles. The full ALBW evidence and
+  caveats are in `C:\dev\out\albw-redesign\analise-albw.md`.
+- **Tests and proof.** `hud_ages_test.c` covers the default face, distinct renders,
+  footer colors, GEAR's read-only sweep, CONFIG modal, touch targets (including RINGS
+  paging and NO RING) and pause ordering. The 1.6.0 build (SHA256
+  `31DA5DD39856A9A7A6498D6F616046D0A7687712D20D641859817924728344E5`) passed the host
+  suite and the Azahar runs `gear-v1` (menu, live touch on a GEAR card with no
+  effect, CONFIG EN/PT and restore, MAP, ITEMS/RINGS switching, ring box, NO RING,
+  A, SELECT, footer) and `quit-gear-v1` (pause, cancel, touch confirm, QUIT to
+  title).
+  The 1.6.1 build (`.3dsx` 20,618,288 bytes, SHA256
+  `093F57D0724D75E296C7BAC7F6F120AC84FDDC74E94455D5BCBC75FEDAADFF55`; `.cia`
+  9,376,704 bytes, SHA256
+  `882D5E4D0344A6E1F236F5B8724CC2482BAA478B16309D81638AAD4FA5598B3E`) passed the
+  host suite (530 `PASS` lines, 0 failures) and two Azahar runs. `lr-swap-0b`, with
+  the three-key config, read `lr_swap=0` and logged R as `0100 -> ITEMS` and L as
+  `0200 -> GEAR`. `lr-swap-1`, with a four-key config, read `lr_swap=1` and logged R
+  as `0100 -> GEAR` and L as `0200 -> ITEMS`, while the touch on the left footer still
+  opened GEAR and the touch on the right footer still opened ITEMS; toggling language
+  logged `cfg: gravado ... (lang=PT, lr_swap=1)` and then the EN restore. Both runs
+  restored the live save. Rendered previews (synthetic rich state: sword 2,
+  shield 1, three essences, two heart pieces) are in
+  `C:\dev\out\albw-redesign\render`; the live fixture is sparse (A/B empty, sword 0,
+  shield 1, three rings), so its captures show dashes and `L1`. The reference
+  comparison is `C:\dev\out\albw-redesign\comparacao-tela-baixo.md`.
+
+## Tab menu: ITEMS, MAP, SAVE and CONFIG (Seasons)
 
 The bottom screen stopped being a fixed panel and became the game menu, with four tabs
 that take the whole screen. Only one shows at a time. The drawing follows the menu of
@@ -490,28 +615,31 @@ because it comes from the backend as free text.
 
 ## Config file on the SD card (hud.cfg)
 
-The file holds the three settings of the CONFIG tab:
+The file holds the three settings of the CONFIG tab plus the L/R hardware swap flag:
 
 | key | values | meaning |
 |---|---|---|
 | `lang` | `en` or `pt` (also `pt-br`, `PT` and the like) | UI language, English when the file is missing or the value is not recognized |
 | `quality` | `0` or `1` | audio filter on or off (Y key) |
 | `pan` | `0` or `1` | stereo pan on or off (X key) |
+| `lr_swap` | `0` or `1` | `1` makes physical L open GEAR and physical R open ITEMS on a unit whose shoulder bits arrive inverted; default `0`. It has no control in CONFIG, only in the file |
 
 Format: one `chave=valor` per line, `#` at the start of a comment line, no sections and no
 quotes. The file is written by `hud_cfg_grava()` in `platform_3ds.c`:
 
 ```
 # oracle-recompiled: hud.cfg
-lang=en
+lang=EN
 quality=0
 pan=0
+lr_swap=0
 ```
 
 `hud_cfg_grava()` creates `sdmc:/3ds` and `sdmc:/3ds/oracle` if needed, opens
-`sdmc:/3ds/oracle/hud.cfg` with `fopen("wb")`, writes the four lines and checks the
+`sdmc:/3ds/oracle/hud.cfg` with `fopen("wb")`, writes the five lines and checks the
 `fclose` result. The path is `g_save_dir` (`sdmc:/3ds/oracle`) plus `/hud.cfg`, the same
-folder as the `.sav` files of the game.
+folder as the `.sav` files of the game. `lr_swap` is read at boot and written back on every
+config save, so a config change made on the CONFIG tab keeps the flag.
 
 `hud_cfg_le()` runs once at boot, before the first render, and tolerates anything:
 
@@ -519,13 +647,15 @@ folder as the `.sav` files of the game.
 - a line without `=` (comment, blank line) is skipped;
 - the value is trimmed of spaces and tabs;
 - an unknown key is ignored;
-- the result is logged with the format `cfg: lido <path> (<n> chaves, lang=<code>)`.
+- the result is logged with the format `cfg: lido <path> (<n> chaves, lang=<code>, lr_swap=<0|1>)`.
 
 `cfg_ok` is the visible state of the last write, and it starts at `-1` (not tried yet):
 `1` means the file was written, `0` means the card refused it, and the CONFIG tab shows
 the green or the red sentence accordingly. Three things write the file: the language row,
 the Y key and the X key. The language is written as `EN` / `PT`, which is why
-`hud_lang_code()` exists.
+`hud_lang_code()` exists. Every write logs
+`cfg: gravado <path> (lang=<code>, lr_swap=<0|1>)`; `lr_swap` is carried through even
+though it has no CONFIG row.
 
 None of the three writes inside the key handler. They call `hud_cfg_marca()`, which only
 sets `g_cfg_sujo = 1`; the write happens in `hud_cfg_pendente()`, called from the HUD
@@ -866,14 +996,17 @@ checks of `hud_itens_test.c`.
 
 ## What has not been verified yet
 
-Everything above is read from the code and measured on the PC. On the device none of
-this has run yet: the real orientation of the bottom screen framebuffer, the double
-buffer of `GFX_BOTTOM` and the color order are only confirmed by seeing the screen. If
-the bottom screen shows up rotated or with B and R swapped, the fix is one line in
-`hud_to_gsp_bgr8()`, and `hud_test.c` already pins the current map so that the change is
-conscious.
+This section was written for the four-tab Seasons menu and the touch geometry
+described above. The Ages menu is validated in Azahar with keyboard and emulated
+touch (see `C:\dev\out\albw-redesign\comparacao-tela-baixo.md` and the final runs in
+its evidence list), but neither menu has been tested on a physical 3DS in this pass.
+On a real device the orientation of the bottom screen framebuffer, the double
+buffer of `GFX_BOTTOM` and the color order would still be confirmed by seeing the
+screen. If the bottom screen shows up rotated or with B and R swapped, the fix is
+one line in `hud_to_gsp_bgr8()`, and `hud_test.c` already pins the current map so
+that the change is conscious.
 
-For this revision, the following are also not verified on the device yet:
+For the Seasons revision, the following were also not verified on a device:
 
 - the touch on the language row: the 66 px boxes were widened to the whole row because
   the resistive panel was suspected to be inaccurate, but no touch was measured on
