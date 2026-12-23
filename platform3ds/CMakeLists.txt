@@ -51,6 +51,7 @@ add_executable(${PREFIX}.elf
     "${ROOT}/platform3ds/oracle_state.c"
     "${ROOT}/platform3ds/sram.c"
     "${ROOT}/platform3ds/boot_log.c"
+    "${ROOT}/platform3ds/control_bridge.c"
 )
 
 # As tabelas de icones sao arte do jogo, geradas por tools/*.mjs e ignoradas pelo

@@ -51,16 +51,26 @@ is black for that interval (a real GBC blanks the screen there). The numbers,
 the host simulation of the audio ring and what is still unconfirmed on
 hardware are in [`platform3ds/README.md`](platform3ds/README.md#audio-the-ring-the-rate-and-the-measured-latency).
 
+Since 1.6.6 the Ages build uses the ALBW-style control model: B is the fixed
+sword (the Biggoron sword once obtained), R is the fixed shield, and X/Y are the
+two item channels. `wInventoryA`/`wInventoryB` hold the sentinels `0xFD`/`0xFE`;
+the X/Y items live in the unused 16 bytes at the start of SRAM and travel with
+the `.sav`. Existing saves are migrated on first play: a regular item in A goes
+to X, a regular item in B goes to Y, and the sword and shield levels are kept.
+The lower screen still uses the 1.6.5 layout with the old A/B labels on its
+ITEMS cards; that redraw is the next step. The control model was validated in
+Azahar, not on physical hardware yet.
+
 **This repository ships no game data.** You bring your own ROM and the
 community disassembly; the game-derived tables and icons are regenerated
 locally:
 
 1. `git submodule update --init --recursive`
 2. Apply the runtime patch to the `gbrecomp` submodule. It is the diff of the
-   port against the pinned submodule commit (`9b6cb75`), 11 files, 4,276
-   insertions and 184 deletions (215,328 B, SHA256
-   `5FFC55EE0375B6FAC62C4890439CFCFBCED73373EE8E15C941EBA457255B2246`). It was
-   regenerated on 17/12 and `git apply --check` passes on a clean worktree at
+   port against the pinned submodule commit (`9b6cb75`), 11 files, 4,510
+   insertions and 184 deletions (224,591 B, SHA256
+   `1A8FBEC2BA7616277DC4F65F44D7581CFF6905706626A471A5DB0E8A44E47F20`). It was
+   regenerated on 23/12 and `git apply --check` passes on a clean worktree at
    `9b6cb75`:
 
    ```bash

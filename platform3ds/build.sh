@@ -13,6 +13,7 @@ set -e
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 export DEVKITARM="$DEVKITPRO/devkitARM"
 export PATH="/c/Program Files/CMake/bin:/mingw32/bin:$DEVKITPRO/tools/bin:$DEVKITARM/bin:/usr/bin:$PATH"
+NODE="${NODE:-/c/Program Files/nodejs/node.exe}"
 
 TARGET="${1:-test}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -77,6 +78,15 @@ elif [ "$TARGET" = "ages" ] || [ "$TARGET" = "seasons" ]; then
 else
     echo "alvo invalido: $TARGET (use test, ages ou seasons)"
     exit 2
+fi
+
+# A ponte de controle (B espada, R escudo, X/Y itens) mora em
+# platform3ds/control_bridge.c e e chamada de dentro do C gerado. O C gerado
+# nao vai para o git, entao o patch e reaplicado a cada build. O script falha
+# alto se os pontos esperados sumirem, para nao gerar um binario sem a ponte.
+if [ "$TARGET" = "ages" ] || [ "$TARGET" = "seasons" ]; then
+    "$NODE" "$ROOT/platform3ds/aplica-ponte-controle.mjs" \
+        "$ROOT/$TARGET/oracle_of_$TARGET.c" "$TARGET" || exit 1
 fi
 
 # Icone da tela inicial (SMDH, 48x48). Gerado por tools/generate-cia-icons.mjs a

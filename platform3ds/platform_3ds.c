@@ -29,6 +29,7 @@
 #include "oracle_state.h"   /* leitura do WRAM para o HUD */
 #include "sram.h"           /* save de bateria no cartao SD */
 #include "boot_log.h"       /* marcos do boot em sdmc:/gbrt-boot.log */
+#include "control_bridge.h" /* modelo de controle ALBW do Ages */
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -154,6 +155,7 @@ static int          g_audio_ok = 0;
 static int          g_aos_on   = 1;       /* filtro de qualidade ligado (botao Y) */
 static int          g_pan_on   = 0;       /* panorama por canal ligado (botao X) */
 static int          g_lr_swap  = 0;       /* aparelho entrega L/R invertidos */
+static int          g_extra_lock = 0;     /* solta X/Y/R depois do menu, antes de usar */
 static char         g_status_text[20] = ""; /* ultima tecla de audio, 3 s no rodape */
 static uint64_t     g_status_until_ms = 0;  /* ate quando o recado fica na tela */
 static int16_t      g_aring[ARING * 2];
@@ -1375,6 +1377,13 @@ static void hud_cfg_le(void)
         }
     }
     fclose(f);
+#if !ORACLE_JOGO
+    /* No Ages o R e o escudo. O lr_swap antigo, que existia so para trocar as
+     * duas abas do rodape, nao pode inverter o escudo. O valor continua sendo
+     * lido e gravado para o Seasons, mas o Ages ignora. */
+    if (g_lr_swap) boot_log("cfg: lr_swap=1 ignorado no Ages (R e escudo)");
+    g_lr_swap = 0;
+#endif
     boot_log("cfg: lido %s (%d chaves, lang=%s, lr_swap=%d)", caminho, achou,
              hud_lang_code(hud_lang_get()), g_lr_swap);
 }
@@ -1404,6 +1413,10 @@ static void itens_atualiza(void)
         g_itens.item_b = (uint8_t)b;
         g_itens.slot_valido = 1;
     } else {
+        /* Grade vazia e um estado valido. Nao manter os icones antigos: o
+         * oracle_read_inventory devolve 0 tanto para grade vazia quanto para
+         * WRAM invalida, e o cartao X/Y precisa continuar mostrando a verdade. */
+        memset(g_itens.slot, 0, sizeof(g_itens.slot));
         g_itens.slot_valido = 0;
     }
 
@@ -1427,9 +1440,8 @@ static void itens_atualiza(void)
             g_itens.ages_anel_sel = g_itens.ages_total_aneis - 1;
     }
 
-    /* Equipamento e progresso da tela GEAR (somente leitura). A/B sao
-     * revalidados aqui para que um valor fora de 0..0x67 apareca como vazio
-     * no cartao e nao como item quebrado. */
+    /* Equipamento e progresso da tela GEAR (somente leitura). Os itens X/Y
+     * vem da ponte; aqui ficam os niveis de espada/escudo e o progresso. */
     {
         oracle_gear_t gear;
 
@@ -1447,6 +1459,20 @@ static void itens_atualiza(void)
             g_itens.ages_heart_pieces = -1;
         }
     }
+
+#if !ORACLE_JOGO
+    /* No Ages os dois itens equipados sao os canais X/Y da ponte; os bytes
+     * nativos wInventoryA/B sao sentinela (escudo e espada fixos) e nao servem
+     * mais de fonte para o cartao. */
+    {
+        int x = 0, y = 0;
+
+        if (oracle_control_bridge_get_xy(g_ctx, &x, &y)) {
+            g_itens.item_a = (uint8_t)(x < 0 ? 0 : x);
+            g_itens.item_b = (uint8_t)(y < 0 ? 0 : y);
+        }
+    }
+#endif
 
     g_itens.sram_bytes    = (int)g_sram.size;
     g_itens.save_pendente = sram_pendente();
@@ -2356,11 +2382,13 @@ static void ages_cfg_toggle(int linha)
     ages_cfg_aplica(linha, alvo);
 }
 
-/* Troca o item do slot selecionado com o item do botao, como o @equipItem
- * original: o que estava no botao volta para a grade. O caso especial da
- * Biggoron (que ocupa dois slots) nao esta implementado. */
+/* Troca o item do slot selecionado com o cartao de X ou Y, como o @equipItem
+ * original: o que estava no cartao volta para a grade. Os canais X/Y do Ages
+ * ficam na SRAM (A000), nao em wInventoryA/B, que agora guardam as sentinelas
+ * da espada e do escudo fixos. O Seasons continua no modelo antigo. */
 static int ages_equipa_item(int botao)
 {
+#if ORACLE_JOGO
     int sel, id, atual;
 
     if (!g_ctx || !g_itens.slot_valido) return 0;
@@ -2383,6 +2411,40 @@ static int ages_equipa_item(int botao)
              (unsigned)id, botao ? "B" : "A", sel, (unsigned)atual);
     itens_atualiza();
     return 1;
+#else
+    int sel, id, atual;
+
+    if (!g_ctx || !g_itens.slot_valido) return 0;
+    sel = g_itens.selecionado;
+    if (sel < 0 || sel >= HUD_ITENS_SLOTS) return 0;
+
+    id = g_itens.slot[sel];
+    if (id <= 0) return 0;
+    if (id == 0x01 || id == 0x02 || id == 0x05 || id == 0x0C) {
+        boot_log("ages: item %02X fica fixo em B/R e nao entra em X/Y",
+                 (unsigned)id);
+        return 0;
+    }
+
+    atual = botao ? g_itens.item_b : g_itens.item_a;
+    if (atual == id) return 1;
+
+    if (!oracle_write_item_slot(g_ctx, sel, atual)) {
+        boot_log("ages: falha ao devolver item %02X ao slot %d",
+                 (unsigned)atual, sel);
+        return 0;
+    }
+    if (!oracle_control_bridge_set_xy(g_ctx, botao, id)) {
+        oracle_write_item_slot(g_ctx, sel, id);   /* desfaz */
+        boot_log("ages: falha ao equipar item %02X no cartao %s",
+                 (unsigned)id, botao ? "Y" : "X");
+        return 0;
+    }
+    boot_log("ages: item %02X no cartao %s, slot %d recebe %02X",
+             (unsigned)id, botao ? "Y" : "X", sel, (unsigned)atual);
+    itens_atualiza();
+    return 1;
+#endif
 }
 
 /* Lista os aneis obtidos em ordem de id (0..63). Devolve a quantidade. */
@@ -2549,7 +2611,14 @@ static void ages_pausa_abre(void)
  * fechou, -1 = saida do app. */
 static int ages_pausa_roda(GBContext* ctx)
 {
+#if !ORACLE_JOGO
     int dirty = 1;
+
+    g_extra_lock = 1;
+    oracle_control_bridge_set_extra(0, 0);
+#else
+    int dirty = 1;
+#endif
 
     while (1) {
         uint32_t down;
@@ -2664,7 +2733,14 @@ static void ages_aneis_foca_ativo(void)
  * titulo), 0 = fechou, -1 = saida do app. */
 static int ages_menu_roda(GBContext* ctx, int tela_inicial)
 {
+#if !ORACLE_JOGO
     int dirty = 1;
+
+    g_extra_lock = 1;
+    oracle_control_bridge_set_extra(0, 0);
+#else
+    int dirty = 1;
+#endif
     int ret = 0;
     int saiu = 0;
 
@@ -3067,11 +3143,12 @@ bool gb_platform_poll_events(GBContext* ctx)
         }
     }
 #else
-    /* Ages: Start abre a pausa; Select/R abrem itens; L abre GEAR; o toque
-     * nos botoes do rodape (GEAR/ITEMS), no botao MAPA e no botao de subpagina
-     * RINGS abre o menu na tela correspondente. Com a triforce na tela de baixo
-     * ou com o menu de salvar/sair do proprio jogo aberto, nada e sequestrado:
-     * a entrada vai inteira para o jogo. */
+    /* Ages: Start abre a pausa; Select e o toque abrem ITEMS; L abre GEAR; R
+     * fica para o escudo do jogo. O toque nos botoes do rodape (GEAR/ITEMS),
+     * no botao MAPA e no botao de subpagina RINGS abre o menu na tela
+     * correspondente. Com a triforce na tela de baixo ou com o menu de
+     * salvar/sair do proprio jogo aberto, nada e sequestrado: a entrada vai
+     * inteira para o jogo. */
     if (g_idade_teclas_ignorar) {
         const uint32_t presas = k & g_idade_teclas_ignorar;
 
@@ -3127,14 +3204,6 @@ bool gb_platform_poll_events(GBContext* ctx)
                 }
             } else if (down & KEY_START) {
                 g_idade_start_pend = 1;
-            } else if ((down & idade_tecla_dir()) && !(k & idade_tecla_esq())) {
-                boot_log("tecla: L/R jogo %04X (%s) -> ITEMS (swap %d)",
-                         (unsigned)(down & (KEY_L | KEY_R)),
-                         idade_nome_lr(down), g_lr_swap);
-                g_joypad_buttons = 0xFF;
-                g_joypad_dpad    = 0xFF;
-                abriu = 1;
-                if (ages_menu_roda(ctx, HUD_AGES_ITENS) < 0) return false;
             } else if ((down & idade_tecla_esq()) && !(k & idade_tecla_dir())) {
                 boot_log("tecla: L/R jogo %04X (%s) -> GEAR (swap %d)",
                          (unsigned)(down & (KEY_L | KEY_R)),
@@ -3178,6 +3247,28 @@ bool gb_platform_poll_events(GBContext* ctx)
         /* Enquanto o Start esta sozinho, o jogo nao ve Start: o combo ainda
          * pode virar START+SELECT e a pausa so abre na soltura. */
         if (g_idade_start_pend) k &= ~KEY_START;
+    }
+#endif
+
+#if !ORACLE_JOGO
+    /* Botoes extras do modelo ALBW. R e o escudo, X/Y sao os itens. Depois
+     * de um menu aberto pelo port, espera soltar X/Y/R antes de entregar de
+     * novo, para o mesmo aperto que escolheu um item nao virar uso no jogo. */
+    {
+        uint8_t extra = 0, just = 0;
+
+        if (g_extra_lock) {
+            if ((k & (KEY_X | KEY_Y | KEY_R)) == 0) g_extra_lock = 0;
+        }
+        if (!g_extra_lock && !g_baixo_triforce) {
+            if (k & KEY_R) extra |= ORACLE_EXTRA_R;
+            if (k & KEY_X) extra |= ORACLE_EXTRA_X;
+            if (k & KEY_Y) extra |= ORACLE_EXTRA_Y;
+            if (down & KEY_R) just |= ORACLE_EXTRA_R;
+            if (down & KEY_X) just |= ORACLE_EXTRA_X;
+            if (down & KEY_Y) just |= ORACLE_EXTRA_Y;
+        }
+        oracle_control_bridge_set_extra(extra, just);
     }
 #endif
 

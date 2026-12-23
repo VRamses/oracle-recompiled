@@ -73,6 +73,12 @@ if compila inv_test_seasons.exe inv_test.c oracle_state.c -DORACLE_GAME_SEASONS=
 fi
 
 echo
+echo "=== teste da ponte de controle Ages (control_bridge_test) ==="
+if compila control_bridge_test.exe control_bridge.c control_bridge_test.c boot_log.c; then
+    ./control_bridge_test.exe || falhou=1
+fi
+
+echo
 echo "=== teste do mapa de RAM do HUD (Ages) ==="
 if compila oracle_state_test_ages.exe oracle_state.c oracle_state_test.c; then
     ./oracle_state_test_ages.exe || falhou=1

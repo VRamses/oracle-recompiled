@@ -995,10 +995,10 @@ index ed6f435..1f1e105 100644
               // DBG_GENERAL("Interpreter: Executing HRAM at 0x%04X", ctx->pc);
               // if (ctx->pc == 0xFFB6) {
 diff --git a/runtime/src/platform_3ds.c b/runtime/src/platform_3ds.c
-index 9d2157a..e376351 100644
+index 9d2157a..6f37448 100644
 --- a/runtime/src/platform_3ds.c
 +++ b/runtime/src/platform_3ds.c
-@@ -1,86 +1,225 @@
+@@ -1,86 +1,237 @@
  /*
 - * platform_3ds.c — Nintendo 3DS backend for the gb-recompiled runtime.
 + * platform_3ds.c - Nintendo 3DS backend for the gb-recompiled runtime.
@@ -1029,11 +1029,13 @@ index 9d2157a..e376351 100644
 +#include "hud/hud_itens.h"  /* abas ITENS/MAPA/SALVAR com toque */
 +#include "hud/hud_ages.h"   /* tela de baixo nova do Ages (ALBW) */
 +#include "hud/hud_item_names.h" /* nome do item pelo id, vindo do disassembly */
++#include "hud/hud_item_icons.h" /* icones 16x16 autenticos do HUD do topo */
 +#include "hud/hud_log.h"    /* painel do log de boot na tela de baixo */
 +#include "hud/hud_splash.h" /* triforce da tela de abertura */
 +#include "oracle_state.h"   /* leitura do WRAM para o HUD */
 +#include "sram.h"           /* save de bateria no cartao SD */
 +#include "boot_log.h"       /* marcos do boot em sdmc:/gbrt-boot.log */
++#include "control_bridge.h" /* modelo de controle ALBW do Ages */
  
 +#include <stdarg.h>
  #include <stdio.h>
@@ -1110,6 +1112,15 @@ index 9d2157a..e376351 100644
 +static unsigned g_frame_count = 0;
 +static void hud_tick(void);
 +
++/* Cartoes X/Y da tela de cima. O HUD nativo e desenhado pelo jogo no
++ * framebuffer de 240x216; o port cobre so a regiao dos cartoes B/A e desenha
++ * X/Y por cima, sem tocar no coracao, na rupia nem no contador nativos.
++ * Preparar e desenhar ficam separados porque o caminho com thread desenha o
++ * topo na thread de blit: quem prepara le o WRAM e o estado do HUD na thread
++ * principal; a thread so recebe o retrato ja resolvido. */
++static void hud_topo_xy_prepara(void);
++static void hud_topo_xy_desenha(uint8_t* fb);
++
 +static void build_lut(void)
 +{
 +    for (int i = 0; i < DST_W; ++i) g_lut_x[i] = (int16_t)(i * SCALE_DEN / SCALE_NUM);
@@ -1159,6 +1170,7 @@ index 9d2157a..e376351 100644
 +static int          g_aos_on   = 1;       /* filtro de qualidade ligado (botao Y) */
 +static int          g_pan_on   = 0;       /* panorama por canal ligado (botao X) */
 +static int          g_lr_swap  = 0;       /* aparelho entrega L/R invertidos */
++static int          g_extra_lock = 0;     /* solta X/Y/R depois do menu, antes de usar */
 +static char         g_status_text[20] = ""; /* ultima tecla de audio, 3 s no rodape */
 +static uint64_t     g_status_until_ms = 0;  /* ate quando o recado fica na tela */
  static int16_t      g_aring[ARING * 2];
@@ -1247,7 +1259,7 @@ index 9d2157a..e376351 100644
      for (int i = 0; i < AWBUF_N; ++i) {
          if (g_wbuf[i].status != NDSP_WBUF_DONE && g_wbuf[i].status != NDSP_WBUF_FREE)
              continue;
-@@ -97,6 +236,10 @@ static void audio_update(void)
+@@ -97,6 +248,10 @@ static void audio_update(void)
          DSP_FlushDataCache(g_wbuf_mem[i], AWBUF_FR * 2 * sizeof(int16_t));
          g_wbuf[i].nsamples = AWBUF_FR;
          ndspChnWaveBufAdd(0, &g_wbuf[i]);
@@ -1258,7 +1270,7 @@ index 9d2157a..e376351 100644
      }
  }
  
-@@ -104,176 +247,3063 @@ static void xb_on_audio_sample(GBContext* ctx, int16_t left, int16_t right)
+@@ -104,176 +259,3285 @@ static void xb_on_audio_sample(GBContext* ctx, int16_t left, int16_t right)
  {
      (void)ctx;
      int nw = (g_aw + 1) & (ARING - 1);
@@ -1405,11 +1417,11 @@ index 9d2157a..e376351 100644
 +}
 +
 +/* --- Battery RAM (SRAM) - <save_dir>/<rom>.sav ------------------------- */
-+
-+static char g_save_dir[192] = "sdmc:/3ds/oracle";
-+static sram_t g_sram;                      /* ~66 KB em .bss */
  
 -#define SAVE_DIR "sdmc:/3ds/linksawakening"
++static char g_save_dir[192] = "sdmc:/3ds/oracle";
++static sram_t g_sram;                      /* ~66 KB em .bss */
++
 +void gb_platform_set_save_dir(const char* path)
 +{
 +    if (!path || !*path) return;
@@ -1834,6 +1846,7 @@ index 9d2157a..e376351 100644
 +        if (g_topo_pend) {
 +            g_topo_pend = 0;
 +            blit_escala(g_blit_destino, g_blit_origem);
++            hud_topo_xy_desenha(g_blit_destino);
 +        }
 +        if (g_baixo_novo) {
 +            const int idx = g_baixo_idx;
@@ -1964,6 +1977,9 @@ index 9d2157a..e376351 100644
 +        LightEvent_Clear(&g_blit_pronto);
 +        const uint64_t t_liberou = agora_tique();
 +        g_f_espera_blit += t_liberou - t_espera;
++
++        gfxFlushBuffers();
++        gfxScreenSwapBuffers(GFX_TOP, true);
  
 -    for (int gy = 0; gy < GB_H; ++gy) {
 -        for (int gx = 0; gx < GB_W; ++gx) {
@@ -1972,9 +1988,6 @@ index 9d2157a..e376351 100644
 -            uint8_t g = (p >>  8) & 0xFF;
 -            uint8_t b = (p      ) & 0xFF;
 -            fb_plot(fb, g_off_x + gx, g_off_y + gy, r, g, b);
-+        gfxFlushBuffers();
-+        gfxScreenSwapBuffers(GFX_TOP, true);
-+
 +        uint8_t* fb_thread = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
 +        if (!fb_thread) {
 +            static int avisou_thread = 0;
@@ -1986,6 +1999,7 @@ index 9d2157a..e376351 100644
 +            return;
          }
 +
++        hud_topo_xy_prepara();
 +        memcpy(g_blit_origem, framebuffer, sizeof g_blit_origem);
 +        g_blit_destino = fb_thread;
 +        g_topo_pend = 1;
@@ -1997,9 +2011,9 @@ index 9d2157a..e376351 100644
 +        ++g_frame_count;
 +        hud_tick();
 +        return;
-+    }
+     }
 +#endif
-+
+ 
 +    uint8_t* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
 +    if (!fb) {
 +        /* Sem framebuffer a tela de cima fica preta: registra uma vez para nao
@@ -2023,15 +2037,17 @@ index 9d2157a..e376351 100644
 +     * mesmo lag de antes. Aqui o laco acorda no vblank, trabalha, registra o
 +     * buffer em ~8,7 ms e a varredura o pega no vblank de 16,7 ms: 8 ms de folga,
 +     * fase sempre igual. */
++    hud_topo_xy_prepara();
 +    blit_escala(fb, framebuffer);
++    hud_topo_xy_desenha(fb);
 +
 +    /* O retrato da tela de cima sai do mesmo pedido de L+R e no mesmo quadro do
 +     * despejo do PPU: q000.bin e topo000.bin sao o mesmo quadro. */
 +    if (g_painel_restam > 0) {
 +        painel_grava(fb);
 +        g_painel_restam--;
-     }
- 
++    }
++
 +    uint64_t t_fase = agora_tique();
      gfxFlushBuffers();
      gfxScreenSwapBuffers(GFX_TOP, true);
@@ -2480,6 +2496,13 @@ index 9d2157a..e376351 100644
 +        }
 +    }
 +    fclose(f);
++#if !ORACLE_JOGO
++    /* No Ages o R e o escudo. O lr_swap antigo, que existia so para trocar as
++     * duas abas do rodape, nao pode inverter o escudo. O valor continua sendo
++     * lido e gravado para o Seasons, mas o Ages ignora. */
++    if (g_lr_swap) boot_log("cfg: lr_swap=1 ignorado no Ages (R e escudo)");
++    g_lr_swap = 0;
++#endif
 +    boot_log("cfg: lido %s (%d chaves, lang=%s, lr_swap=%d)", caminho, achou,
 +             hud_lang_code(hud_lang_get()), g_lr_swap);
 +}
@@ -2509,6 +2532,10 @@ index 9d2157a..e376351 100644
 +        g_itens.item_b = (uint8_t)b;
 +        g_itens.slot_valido = 1;
 +    } else {
++        /* Grade vazia e um estado valido. Nao manter os icones antigos: o
++         * oracle_read_inventory devolve 0 tanto para grade vazia quanto para
++         * WRAM invalida, e o cartao X/Y precisa continuar mostrando a verdade. */
++        memset(g_itens.slot, 0, sizeof(g_itens.slot));
 +        g_itens.slot_valido = 0;
 +    }
 +
@@ -2532,9 +2559,8 @@ index 9d2157a..e376351 100644
 +            g_itens.ages_anel_sel = g_itens.ages_total_aneis - 1;
 +    }
 +
-+    /* Equipamento e progresso da tela GEAR (somente leitura). A/B sao
-+     * revalidados aqui para que um valor fora de 0..0x67 apareca como vazio
-+     * no cartao e nao como item quebrado. */
++    /* Equipamento e progresso da tela GEAR (somente leitura). Os itens X/Y
++     * vem da ponte; aqui ficam os niveis de espada/escudo e o progresso. */
 +    {
 +        oracle_gear_t gear;
 +
@@ -2552,6 +2578,20 @@ index 9d2157a..e376351 100644
 +            g_itens.ages_heart_pieces = -1;
 +        }
 +    }
++
++#if !ORACLE_JOGO
++    /* No Ages os dois itens equipados sao os canais X/Y da ponte; os bytes
++     * nativos wInventoryA/B sao sentinela (escudo e espada fixos) e nao servem
++     * mais de fonte para o cartao. */
++    {
++        int x = 0, y = 0;
++
++        if (oracle_control_bridge_get_xy(g_ctx, &x, &y)) {
++            g_itens.item_a = (uint8_t)(x < 0 ? 0 : x);
++            g_itens.item_b = (uint8_t)(y < 0 ? 0 : y);
++        }
++    }
++#endif
 +
 +    g_itens.sram_bytes    = (int)g_sram.size;
 +    g_itens.save_pendente = sram_pendente();
@@ -2698,6 +2738,135 @@ index 9d2157a..e376351 100644
 +    boot_log("boot: triforce na tela de baixo ate o jogo comecar");
 +
 +    return 1;
++}
++
++/* --- Topo com X/Y ---------------------------------------------------------
++ *
++ * O topo e desenhado pelo jogo (240x216 em (80,12)), nao pelo HUD do port.
++ * A regiao dos dois cartoes nativos (B e A) e coberta com o creme medido na
++ * captura 1.6.4, e por cima vao os rotulos X/Y, as hastes e os icones 16x16
++ * autenticos. Rupia, contador e coracoes nativos ficam como estao: esta
++ * camada nao mexe neles.
++ *
++ * A geometria e a do mockup aprovado em 800x480 dividida por 2:
++ *   rotulo X (81,14)  hastes x=89 e x=130  icone x=103
++ *   rotulo Y (141,14) hastes x=149 e x=190 icone x=163
++ * Os rotulos ficam 1 px a esquerda do mockup para deixar 1 px de creme entre
++ * a ultima coluna do glifo e a haste, como no B/A nativo (captura 1.6.4:
++ * B em x=82..87 com a haste em x=89; A em x=142..147 com a haste em x=149).
++ * As hastes vao de y=14 a y=34 e os icones de y=16 a y=31, como no mockup.
++ * O rotulo usa os glifos X/Y do proprio HUD do port (8x8, traco de 2 px),
++ * pois o gfx_hud original nao tem tiles de X/Y; os icones sao os mesmos 16x16
++ * de hud_item_icons.c, sem esticar, com a paleta RGB565 convertida para BGR8.
++ *
++ * O portao de visibilidade le o estado do jogo, nao o menu do port: durante
++ * o campo o topo continua com X/Y tambem com o painel ITS/GEAR aberto embaixo.
++ * Quando o jogo esconde o HUD (cutscene, menu START, transicao) ou muda de
++ * estado, a camada sai e o topo nativo volta a aparecer. */
++#define TOPO_XY_CREME_R 255
++#define TOPO_XY_CREME_G 214
++#define TOPO_XY_CREME_B 140
++
++static int g_topo_xy_visivel;
++static int g_topo_xy_item_x;
++static int g_topo_xy_item_y;
++
++static const uint8_t topo_xy_glifo_x[8] = {
++    0x66, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x66, 0x00
++};
++static const uint8_t topo_xy_glifo_y[8] = {
++    0x66, 0x66, 0x66, 0x3C, 0x18, 0x18, 0x18, 0x00
++};
++
++static void topo_xy_pixel(uint8_t* fb, int x, int y,
++                          int r, int g, int b)
++{
++    const size_t i = ((size_t)x * TOP_H + (TOP_H - 1 - y)) * 3;
++    fb[i + 0] = (uint8_t)b;
++    fb[i + 1] = (uint8_t)g;
++    fb[i + 2] = (uint8_t)r;
++}
++
++static void topo_xy_retangulo(uint8_t* fb, int x, int y, int w, int h,
++                              int r, int g, int b)
++{
++    for (int dy = 0; dy < h; ++dy)
++        for (int dx = 0; dx < w; ++dx)
++            topo_xy_pixel(fb, x + dx, y + dy, r, g, b);
++}
++
++static void topo_xy_glifo(uint8_t* fb, int x, int y, const uint8_t* bits)
++{
++    for (int row = 0; row < 7; ++row) {
++        const uint8_t b = bits[row];
++        for (int col = 0; col < 8; ++col) {
++            if (b & (uint8_t)(0x80u >> col))
++                topo_xy_pixel(fb, x + col, y + row, 0, 0, 0);
++        }
++    }
++}
++
++static void topo_xy_icone(uint8_t* fb, int x, int y, int id)
++{
++    const hud_icone_t* ic = hud_item_icone(0, id);
++    const unsigned short* pal;
++
++    if (!ic || ic->pal >= HUD_ICONE_PALETAS) return;
++    pal = hud_icone_paletas_ages[ic->pal];
++
++    for (int iy = 0; iy < HUD_ICONE_LADO; ++iy) {
++        for (int ix = 0; ix < HUD_ICONE_LADO; ++ix) {
++            const unsigned char idx = ic->pix[iy * HUD_ICONE_LADO + ix];
++            unsigned short c;
++            int r, g, b;
++
++            if (idx == 0 || idx >= 4) continue;  /* 0 e o fundo da celula */
++            c = pal[idx];
++            r = ((c >> 11) & 31) * 255 / 31;
++            g = ((c >> 5) & 63) * 255 / 63;
++            b = (c & 31) * 255 / 31;
++            topo_xy_pixel(fb, x + ix, y + iy, r, g, b);
++        }
++    }
++}
++
++/* Le o que a camada vai mostrar. Roda na thread principal, antes do blit. */
++static void hud_topo_xy_prepara(void)
++{
++    g_topo_xy_visivel = 0;
++    g_topo_xy_item_x = 0;
++    g_topo_xy_item_y = 0;
++
++    if (!g_hud_auto || !g_ctx || g_baixo_triforce) return;
++    if (!oracle_hud_topo_visivel(g_ctx)) return;
++
++    g_topo_xy_visivel = 1;
++    g_topo_xy_item_x = g_itens.item_a;
++    g_topo_xy_item_y = g_itens.item_b;
++}
++
++/* Desenha o retrato preparado. Pode rodar na thread de blit. */
++static void hud_topo_xy_desenha(uint8_t* fb)
++{
++    if (!fb || !g_topo_xy_visivel) return;
++
++    /* Cobre so os cartoes B/A nativos, de x=80 a x=197. A rupia nativa comeca
++     * em x=202 e os coracoes em x=236; o contador fica entre os dois. */
++    topo_xy_retangulo(fb, 80, 12, 118, 24,
++                      TOPO_XY_CREME_R, TOPO_XY_CREME_G, TOPO_XY_CREME_B);
++
++    topo_xy_glifo(fb, 81, 14, topo_xy_glifo_x);
++    topo_xy_glifo(fb, 141, 14, topo_xy_glifo_y);
++
++    topo_xy_retangulo(fb, 89, 14, 2, 21, 0, 0, 0);
++    topo_xy_retangulo(fb, 130, 14, 2, 21, 0, 0, 0);
++    topo_xy_retangulo(fb, 149, 14, 2, 21, 0, 0, 0);
++    topo_xy_retangulo(fb, 190, 14, 2, 21, 0, 0, 0);
++
++    if (g_topo_xy_item_x > 0)
++        topo_xy_icone(fb, 103, 16, g_topo_xy_item_x);
++    if (g_topo_xy_item_y > 0)
++        topo_xy_icone(fb, 163, 16, g_topo_xy_item_y);
 +}
 +
 +static void hud_tick(void)
@@ -3332,11 +3501,13 @@ index 9d2157a..e376351 100644
 +    ages_cfg_aplica(linha, alvo);
 +}
 +
-+/* Troca o item do slot selecionado com o item do botao, como o @equipItem
-+ * original: o que estava no botao volta para a grade. O caso especial da
-+ * Biggoron (que ocupa dois slots) nao esta implementado. */
++/* Troca o item do slot selecionado com o cartao de X ou Y, como o @equipItem
++ * original: o que estava no cartao volta para a grade. Os canais X/Y do Ages
++ * ficam na SRAM (A000), nao em wInventoryA/B, que agora guardam as sentinelas
++ * da espada e do escudo fixos. O Seasons continua no modelo antigo. */
 +static int ages_equipa_item(int botao)
 +{
++#if ORACLE_JOGO
 +    int sel, id, atual;
 +
 +    if (!g_ctx || !g_itens.slot_valido) return 0;
@@ -3359,6 +3530,40 @@ index 9d2157a..e376351 100644
 +             (unsigned)id, botao ? "B" : "A", sel, (unsigned)atual);
 +    itens_atualiza();
 +    return 1;
++#else
++    int sel, id, atual;
++
++    if (!g_ctx || !g_itens.slot_valido) return 0;
++    sel = g_itens.selecionado;
++    if (sel < 0 || sel >= HUD_ITENS_SLOTS) return 0;
++
++    id = g_itens.slot[sel];
++    if (id <= 0) return 0;
++    if (id == 0x01 || id == 0x02 || id == 0x05 || id == 0x0C) {
++        boot_log("ages: item %02X fica fixo em B/R e nao entra em X/Y",
++                 (unsigned)id);
++        return 0;
++    }
++
++    atual = botao ? g_itens.item_b : g_itens.item_a;
++    if (atual == id) return 1;
++
++    if (!oracle_write_item_slot(g_ctx, sel, atual)) {
++        boot_log("ages: falha ao devolver item %02X ao slot %d",
++                 (unsigned)atual, sel);
++        return 0;
++    }
++    if (!oracle_control_bridge_set_xy(g_ctx, botao, id)) {
++        oracle_write_item_slot(g_ctx, sel, id);   /* desfaz */
++        boot_log("ages: falha ao equipar item %02X no cartao %s",
++                 (unsigned)id, botao ? "Y" : "X");
++        return 0;
++    }
++    boot_log("ages: item %02X no cartao %s, slot %d recebe %02X",
++             (unsigned)id, botao ? "Y" : "X", sel, (unsigned)atual);
++    itens_atualiza();
++    return 1;
++#endif
 +}
 +
 +/* Lista os aneis obtidos em ordem de id (0..63). Devolve a quantidade. */
@@ -3525,7 +3730,14 @@ index 9d2157a..e376351 100644
 + * fechou, -1 = saida do app. */
 +static int ages_pausa_roda(GBContext* ctx)
 +{
++#if !ORACLE_JOGO
 +    int dirty = 1;
++
++    g_extra_lock = 1;
++    oracle_control_bridge_set_extra(0, 0);
++#else
++    int dirty = 1;
++#endif
 +
 +    while (1) {
 +        uint32_t down;
@@ -3640,7 +3852,14 @@ index 9d2157a..e376351 100644
 + * titulo), 0 = fechou, -1 = saida do app. */
 +static int ages_menu_roda(GBContext* ctx, int tela_inicial)
 +{
++#if !ORACLE_JOGO
 +    int dirty = 1;
++
++    g_extra_lock = 1;
++    oracle_control_bridge_set_extra(0, 0);
++#else
++    int dirty = 1;
++#endif
 +    int ret = 0;
 +    int saiu = 0;
 +
@@ -4043,11 +4262,12 @@ index 9d2157a..e376351 100644
 +        }
 +    }
 +#else
-+    /* Ages: Start abre a pausa; Select/R abrem itens; L abre GEAR; o toque
-+     * nos botoes do rodape (GEAR/ITEMS), no botao MAPA e no botao de subpagina
-+     * RINGS abre o menu na tela correspondente. Com a triforce na tela de baixo
-+     * ou com o menu de salvar/sair do proprio jogo aberto, nada e sequestrado:
-+     * a entrada vai inteira para o jogo. */
++    /* Ages: Start abre a pausa; Select e o toque abrem ITEMS; L abre GEAR; R
++     * fica para o escudo do jogo. O toque nos botoes do rodape (GEAR/ITEMS),
++     * no botao MAPA e no botao de subpagina RINGS abre o menu na tela
++     * correspondente. Com a triforce na tela de baixo ou com o menu de
++     * salvar/sair do proprio jogo aberto, nada e sequestrado: a entrada vai
++     * inteira para o jogo. */
 +    if (g_idade_teclas_ignorar) {
 +        const uint32_t presas = k & g_idade_teclas_ignorar;
 +
@@ -4103,14 +4323,6 @@ index 9d2157a..e376351 100644
 +                }
 +            } else if (down & KEY_START) {
 +                g_idade_start_pend = 1;
-+            } else if ((down & idade_tecla_dir()) && !(k & idade_tecla_esq())) {
-+                boot_log("tecla: L/R jogo %04X (%s) -> ITEMS (swap %d)",
-+                         (unsigned)(down & (KEY_L | KEY_R)),
-+                         idade_nome_lr(down), g_lr_swap);
-+                g_joypad_buttons = 0xFF;
-+                g_joypad_dpad    = 0xFF;
-+                abriu = 1;
-+                if (ages_menu_roda(ctx, HUD_AGES_ITENS) < 0) return false;
 +            } else if ((down & idade_tecla_esq()) && !(k & idade_tecla_dir())) {
 +                boot_log("tecla: L/R jogo %04X (%s) -> GEAR (swap %d)",
 +                         (unsigned)(down & (KEY_L | KEY_R)),
@@ -4154,6 +4366,28 @@ index 9d2157a..e376351 100644
 +        /* Enquanto o Start esta sozinho, o jogo nao ve Start: o combo ainda
 +         * pode virar START+SELECT e a pausa so abre na soltura. */
 +        if (g_idade_start_pend) k &= ~KEY_START;
++    }
++#endif
++
++#if !ORACLE_JOGO
++    /* Botoes extras do modelo ALBW. R e o escudo, X/Y sao os itens. Depois
++     * de um menu aberto pelo port, espera soltar X/Y/R antes de entregar de
++     * novo, para o mesmo aperto que escolheu um item nao virar uso no jogo. */
++    {
++        uint8_t extra = 0, just = 0;
++
++        if (g_extra_lock) {
++            if ((k & (KEY_X | KEY_Y | KEY_R)) == 0) g_extra_lock = 0;
++        }
++        if (!g_extra_lock && !g_baixo_triforce) {
++            if (k & KEY_R) extra |= ORACLE_EXTRA_R;
++            if (k & KEY_X) extra |= ORACLE_EXTRA_X;
++            if (k & KEY_Y) extra |= ORACLE_EXTRA_Y;
++            if (down & KEY_R) just |= ORACLE_EXTRA_R;
++            if (down & KEY_X) just |= ORACLE_EXTRA_X;
++            if (down & KEY_Y) just |= ORACLE_EXTRA_Y;
++        }
++        oracle_control_bridge_set_extra(extra, just);
 +    }
 +#endif
 +
@@ -4426,7 +4660,7 @@ index 9d2157a..e376351 100644
  
  #define SS_WRAM 0x8000
  #define SS_VRAM 0x4000
-@@ -285,8 +3315,10 @@ void gb_platform_save_state(GBContext* ctx)
+@@ -285,8 +3549,10 @@ void gb_platform_save_state(GBContext* ctx)
  {
      if (!ctx) return;
      mkdir("sdmc:/3ds", 0777);
@@ -4439,7 +4673,7 @@ index 9d2157a..e376351 100644
      if (!f) return;
  
      uint32_t magic = STATE_MAGIC, ver = STATE_VERSION;
-@@ -318,7 +3350,9 @@ void gb_platform_save_state(GBContext* ctx)
+@@ -318,7 +3584,9 @@ void gb_platform_save_state(GBContext* ctx)
  void gb_platform_load_state(GBContext* ctx)
  {
      if (!ctx) return;
@@ -5061,3 +5295,15 @@ index e29d1ad..0b506ed 100644
          /* CGB palette registers */
          case 0xFF68: ppu->bcps = value; break;
          case 0xFF69: {
+diff --git a/runtime/third_party/enet b/runtime/third_party/enet
+--- a/runtime/third_party/enet
++++ b/runtime/third_party/enet
+@@ -1 +1 @@
+-Subproject commit 2662c0de09e36f2a2030ccc2c528a3e4c9e8138a
++Subproject commit 2662c0de09e36f2a2030ccc2c528a3e4c9e8138a-dirty
+diff --git a/tools/mgbdis b/tools/mgbdis
+--- a/tools/mgbdis
++++ b/tools/mgbdis
+@@ -1 +1 @@
+-Subproject commit 177d4c4cf7068790074fe2fb26d130384c048f65
++Subproject commit 177d4c4cf7068790074fe2fb26d130384c048f65-dirty

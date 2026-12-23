@@ -22,7 +22,10 @@ paths.
 |---|---|
 | `3ds-toolchain.cmake` | CMake toolchain for devkitARM + libctru, without depending on devkitPro's `3DS.cmake` (which requires the MSYS cmake) |
 | `platform_3ds.c` | maintained copy of the libctru backend (this is the one the build uses) |
-| `platform_3ds.patch` | full diff of the backend against upstream (3,456 lines on 17/12/2026, including the 1.6.2 top-screen blanking when the LCD is off, the 1.6.1 `lr_swap` and the `GBRT_LENTO` diagnostic gate). Regenerate with `cd gbrecomp && git diff --output=../platform3ds/platform_3ds.patch -- runtime/src/platform_3ds.c`; `--output` writes bytes, while a PowerShell `>` would write UTF-16 and break `git apply`. The new files of the port (`boot_log.c`, `boot_log.h`, `sram.c`, `oracle_state.c`, `hud/`) do not go into it because they live outside the submodule |
+| `platform_3ds.patch` | full diff of the backend against upstream (3,690 lines on 23/12/2026, including the 1.6.2 top-screen blanking when the LCD is off, the 1.6.6 Ages control bridge and the `GBRT_LENTO` diagnostic gate). Regenerate with `cd gbrecomp && git diff --output=../platform3ds/platform_3ds.patch -- runtime/src/platform_3ds.c`; `--output` writes bytes, while a PowerShell `>` would write UTF-16 and break `git apply`. The new files of the port (`boot_log.c`, `boot_log.h`, `sram.c`, `oracle_state.c`, `hud/`, `control_bridge.c`) do not go into it because they live outside the submodule |
+| `control_bridge.c`, `control_bridge.h` | Ages ALBW control bridge: fixed B sword, fixed R shield, X/Y item channels and old-save migration |
+| `aplica-ponte-controle.mjs` | injects the two bridge calls into the generated Ages C; `build.sh` runs it on every build |
+| `control_bridge_test.c` | host test of the bridge, sentinels, parent-item slots, shield and save migration |
 | `boot_log.h`, `boot_log.c` | boot log at `sdmc:/gbrt-boot.log`, with an injected clock so that it can be tested on the PC |
 | `boot_log_test.c` | host test of the boot log (it needs neither devkitPro nor a 3DS) |
 | `hud/` | bottom screen: Ages menu (ITEMS default, RINGS subpage, read-only GEAR, MAP button, CONFIG and pause), Seasons four-tab menu, game HUD, item and ring names, icons extracted from the game, boot splash and host tests |
@@ -360,6 +363,45 @@ evidence for this build. See
 `C:\dev\out\albw-redesign\comparacao-tela-baixo.md` for the palette comparison
 with the original Start menu and the ALBW bottom screen, and
 `C:\dev\out\albw-redesign\harness\README.md` for the harness runs.
+
+## Ages control bridge (23/12/2026, 1.6.6)
+
+The Ages build now follows the ALBW-style control model approved by Ramses:
+
+- **B** is the fixed sword. The bridge uses `ITEM_BIGGORON_SWORD` when the
+  Biggoron treasure bit is set, otherwise `ITEM_SWORD` while `wSwordLevel > 0`.
+- **R** is the fixed shield. The bridge writes `wUsingShield` at the end of
+  `checkUseItems`, after the native routine has cleared it, and mirrors the
+  native swimming, underwater, spinner, raft and other-parent-item checks.
+- **X/Y** are the two item channels. The bridge keeps their IDs in the 16 unused
+  bytes at the start of SRAM (`A000-A00F`), not in `wInventoryA/B`, and creates
+  the native parent items with the virtual button bits Select and Start.
+  `wInventoryA/B` hold the sentinels `0xFD/0xFE`, so the original A/B item
+  checks ignore them while the A button still handles context interactions.
+- **Save migration** happens once per file. A regular item in A becomes X, a
+  regular item in B becomes Y, sword and shield levels are preserved, and the
+  file is marked migrated in the SRAM header. The native 8 KB save format is
+  unchanged.
+- **ITEMS** assigns to X with A or X and to Y with Y; the old card item returns
+  to the grid. An empty grid now clears the drawn slots instead of keeping the
+  last icon. Shortcuts: L still opens GEAR, Select or touch opens ITEMS, and
+  `lr_swap` is ignored in Ages because R is the shield.
+
+The patch is applied automatically by `platform3ds/build.sh`, which runs
+`aplica-ponte-controle.mjs` on the generated `oracle_of_ages.c` before CMake.
+The script fails if the expected `06:48b3` function or its `loc_48b3`/`loc_4932`
+labels are missing. The bridge hooks are inside
+`#if defined(GB_PLATFORM_3DS)`, so desktop builds keep the old behavior. Seasons
+still uses the old model.
+
+Host proof: `control_bridge_test` (21 asserts) plus the full
+`build-host-tests.sh` suite. Azahar proof: `ponte-final`, `ponte-final-grade`
+and `ponte-final-biggoron` finished with `resultado=ok` and `escala=1.925`;
+captures and boot logs are in
+`C:\dev\out\albw-redesign\harness\out\bridge-1.6.6\`. The log records the
+migration and the parent-item creation for X and Y. Physical hardware was not
+tested in this round, and the lower-screen redraw (ITEMS, GEAR, PROGRESS and the
+old A/B labels) is the next front.
 
 ## Wide top screen validation (15/12/2026)
 
