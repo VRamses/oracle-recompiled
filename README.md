@@ -57,8 +57,10 @@ two item channels. `wInventoryA`/`wInventoryB` hold the sentinels `0xFD`/`0xFE`;
 the X/Y items live in the unused 16 bytes at the start of SRAM and travel with
 the `.sav`. Existing saves are migrated on first play: a regular item in A goes
 to X, a regular item in B goes to Y, and the sword and shield levels are kept.
-The lower screen still uses the 1.6.5 layout with the old A/B labels on its
-ITEMS cards; that redraw is the next step. The control model was validated in
+If both old slots hold the same item, it stays only in X. Since 1.6.7 X and Y
+reject any repeated item, and the small A/B labels were removed from the X/Y
+cards and from GEAR. The lower screen still uses the 1.6.5 layout, but the full
+redraw is the next step. The control model and the 1.6.7 fixes were validated in
 Azahar, not on physical hardware yet.
 
 **This repository ships no game data.** You bring your own ROM and the
@@ -67,9 +69,9 @@ locally:
 
 1. `git submodule update --init --recursive`
 2. Apply the runtime patch to the `gbrecomp` submodule. It is the diff of the
-   port against the pinned submodule commit (`9b6cb75`), 11 files, 4,510
-   insertions and 184 deletions (224,591 B, SHA256
-   `1A8FBEC2BA7616277DC4F65F44D7581CFF6905706626A471A5DB0E8A44E47F20`). It was
+   port against the pinned submodule commit (`9b6cb75`), 11 files, 4,519
+   insertions and 184 deletions (224,872 B, SHA256
+   `EB145B25309361F4A1503310AEB213478837DB03FE0D7DEB8AF214B782CAA9B8`). It was
    regenerated on 23/12 and `git apply --check` passes on a clean worktree at
    `9b6cb75`:
 

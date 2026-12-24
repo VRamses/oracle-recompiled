@@ -549,7 +549,7 @@ static void desenha_barra(uint16_t* fb, int w, int h,
 /* --- Tela ITENS ----------------------------------------------------------- */
 
 static void cartao_botao(uint16_t* fb, int w, int h, int x, int y,
-                         const char* letra, const char* letra_gb, int id)
+                         const char* letra, int id)
 {
     char buf[32];
 
@@ -558,7 +558,6 @@ static void cartao_botao(uint16_t* fb, int w, int h, int x, int y,
     hud_stroke_rect(fb, w, h, x + 4, y + 4, CARTAO_W - 8, CARTAO_H - 8, 1,
                     id > 0 ? AG_DOURADO : AG_CREME_CLARO);
     hud_text(fb, w, h, x + 8, y + 5, letra, AG_ROXO_ESC, 2);
-    hud_text(fb, w, h, x + 27, y + 10, letra_gb, AG_ROXO, 1);
 
     if (id > 0) {
         if (!icone_item(fb, w, h, x + 60, y + 6, id, 2))
@@ -591,8 +590,8 @@ static void desenha_itens(uint16_t* fb, int w, int h,
         if (i == sel) bracket(fb, w, h, cx, cy, CEL_W, CEL_H, 2, AG_PRETO);
     }
 
-    cartao_botao(fb, w, h, CARTAO_X, CARTAO_X_Y, "X", "A", st->item_a);
-    cartao_botao(fb, w, h, CARTAO_X, CARTAO_Y_Y, "Y", "B", st->item_b);
+    cartao_botao(fb, w, h, CARTAO_X, CARTAO_X_Y, "X", st->item_a);
+    cartao_botao(fb, w, h, CARTAO_X, CARTAO_Y_Y, "Y", st->item_b);
 
     hud_fill_rect(fb, w, h, 16, INFO_Y, w - 32, 1, AG_ROXO);
     nome_item(buf, sizeof(buf), st->slot[sel]);
@@ -727,11 +726,11 @@ static void desenha_gear(uint16_t* fb, int w, int h,
           AG_ROSA);
 
     nome_item(nome, sizeof(nome), st->item_a);
-    cartao_gear(fb, w, h, GEAR_CARTAO_X, GEAR_CARTAO_Y, "A", nome,
+    cartao_gear(fb, w, h, GEAR_CARTAO_X, GEAR_CARTAO_Y, "X", nome,
                 st->item_a, st->item_a > 0);
     nome_item(nome, sizeof(nome), st->item_b);
     cartao_gear(fb, w, h, GEAR_CARTAO_X + GEAR_CARTAO_PASSO, GEAR_CARTAO_Y,
-                "B", nome, st->item_b, st->item_b > 0);
+                "Y", nome, st->item_b, st->item_b > 0);
 
     if (espada >= 1 && espada <= 3)
         snprintf(selo, sizeof(selo), "L%d", espada);

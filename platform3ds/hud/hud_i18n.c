@@ -147,8 +147,8 @@ static const char* const g_texto[HUD_T_TOTAL][HUD_LANG_TOTAL] = {
                                "TOQUE NUM ANEL PARA EQUIPAR" },
     [HUD_T_AGES_START_SEL] = { "SAVE: START+SELECT IN GAME",
                                "SALVAR: START+SELECT NO JOGO" },
-    [HUD_T_AGES_ITEM_HINT]= { "A/X:A B/Y:B TAP:CARD SEL:RINGS",
-                              "A/X:A B/Y:B TOQUE:CARTAO SEL:ANEIS" },
+    [HUD_T_AGES_ITEM_HINT]= { "A/X:X Y:Y TAP:CARD SEL:RINGS",
+                              "A/X:X Y:Y TOQUE:CARTAO SEL:ANEIS" },
     [HUD_T_AGES_PREV]      = { "PREV", "ANT" },
     [HUD_T_AGES_NEXT]      = { "NEXT", "PROX" },
 

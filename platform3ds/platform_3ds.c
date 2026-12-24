@@ -2428,6 +2428,15 @@ static int ages_equipa_item(int botao)
 
     atual = botao ? g_itens.item_b : g_itens.item_a;
     if (atual == id) return 1;
+    {
+        const int outro = botao ? g_itens.item_a : g_itens.item_b;
+
+        if (id == outro) {
+            boot_log("ages: item %02X ja esta no cartao %s; X/Y nao repetem",
+                     (unsigned)id, botao ? "X" : "Y");
+            return 0;
+        }
+    }
 
     if (!oracle_write_item_slot(g_ctx, sel, atual)) {
         boot_log("ages: falha ao devolver item %02X ao slot %d",
@@ -2760,7 +2769,7 @@ static int ages_menu_roda(GBContext* ctx, int tela_inicial)
              g_itens.ages_obtidos[2], g_itens.ages_obtidos[3],
              g_itens.ages_obtidos[4], g_itens.ages_obtidos[5],
              g_itens.ages_obtidos[6], g_itens.ages_obtidos[7]);
-    boot_log("gear: A %d B %d espada %d escudo %d ess %d pecas %d",
+    boot_log("gear: X %d Y %d espada %d escudo %d ess %d pecas %d",
              g_itens.item_a, g_itens.item_b, g_itens.ages_espada_nivel,
              g_itens.ages_escudo_nivel, g_itens.ages_essencias,
              g_itens.ages_heart_pieces);

@@ -65,6 +65,21 @@ static void limpa(GBContext* ctx)
     oracle_control_bridge_set_extra(0, 0);
 }
 
+/* Cabecalho da ponte com o arquivo 0 ja migrado e os itens dados. */
+static void cabecalho_migrado(unsigned x, unsigned y)
+{
+    unsigned soma = 0;
+
+    memset(eram, 0, sizeof(eram));
+    eram[0] = 'O'; eram[1] = 'R'; eram[2] = 'X'; eram[3] = 'Y';
+    eram[4] = 1;
+    eram[6] = 1;                /* arquivo 0 ja migrado */
+    eram[8] = (uint8_t)x;
+    eram[9] = (uint8_t)y;
+    for (unsigned i = 0; i < 14; ++i) soma += eram[i];
+    eram[14] = (uint8_t)(soma ^ 0x5A);
+}
+
 int main(void)
 {
     GBContext ctx;
@@ -106,19 +121,30 @@ int main(void)
     oracle_control_bridge_get_xy(&ctx, &x, &y);
     checa(x == 0x03, "migracao nao repete depois de marcada");
 
+    /* --- o mesmo item nao pode ocupar X e Y ---------------------------- */
+    limpa(&ctx);
+    hram[0x1A] = 0;
+    wr0(&ctx, 0xC689, 0x06);
+    wr0(&ctx, 0xC688, 0x06);
+    wr0(&ctx, 0xC6B2, 1);
+    wr0(&ctx, 0xC6AF, 1);
+    oracle_control_bridge_before_items(&ctx);
+    checa(oracle_control_bridge_get_xy(&ctx, &x, &y) == 1 &&
+          x == 0x06 && y == 0x00,
+          "save antigo: o mesmo item em A e B fica so em X");
+
+    limpa(&ctx);
+    hram[0x1A] = 0;
+    cabecalho_migrado(0x06, 0x06);
+    oracle_control_bridge_before_items(&ctx);
+    checa(oracle_control_bridge_get_xy(&ctx, &x, &y) == 1 &&
+          x == 0x06 && y == 0x00,
+          "save ja migrado com item repetido limpa Y");
+
     /* --- X e Y usam bits virtuais e pais proprios ---------------------- */
     limpa(&ctx);
     hram[0x1A] = 0;
-    eram[0] = 'O'; eram[1] = 'R'; eram[2] = 'X'; eram[3] = 'Y';
-    eram[4] = 1;
-    eram[6] = 1;                /* arquivo 0 ja migrado */
-    eram[8] = 0x03;             /* X = bomba */
-    eram[9] = 0x06;             /* Y = bumerangue */
-    {
-        unsigned soma = 0;
-        for (unsigned i = 0; i < 14; ++i) soma += eram[i];
-        eram[14] = (uint8_t)(soma ^ 0x5A);
-    }
+    cabecalho_migrado(0x03, 0x06);
     oracle_control_bridge_set_extra(ORACLE_EXTRA_X, ORACLE_EXTRA_X);
     oracle_control_bridge_before_items(&ctx);
     checa((wram[0xCC29 - 0xC000] & 0x0C) == ORACLE_EXTRA_X &&
@@ -130,16 +156,7 @@ int main(void)
 
     limpa(&ctx);
     hram[0x1A] = 0;
-    eram[0] = 'O'; eram[1] = 'R'; eram[2] = 'X'; eram[3] = 'Y';
-    eram[4] = 1;
-    eram[6] = 1;
-    eram[8] = 0x03;
-    eram[9] = 0x06;
-    {
-        unsigned soma = 0;
-        for (unsigned i = 0; i < 14; ++i) soma += eram[i];
-        eram[14] = (uint8_t)(soma ^ 0x5A);
-    }
+    cabecalho_migrado(0x03, 0x06);
     oracle_control_bridge_set_extra(ORACLE_EXTRA_Y, ORACLE_EXTRA_Y);
     oracle_control_bridge_before_items(&ctx);
     checa(rd1(&ctx, 0xD300) == 0x01 && rd1(&ctx, 0xD301) == 0x06 &&
@@ -189,7 +206,7 @@ int main(void)
     oracle_control_bridge_after_items(&ctx);
     checa(wram[0xCC6F - 0xC000] == 0, "sem R o escudo fica baixo");
 
-    /* --- X/Y recusam espada e escudo ----------------------------------- */
+    /* --- X/Y recusam fixos e item repetido ----------------------------- */
     limpa(&ctx);
     hram[0x1A] = 0;
     checa(oracle_control_bridge_set_xy(&ctx, 0, 0x03) == 1,
@@ -205,6 +222,10 @@ int main(void)
     checa(oracle_control_bridge_get_xy(&ctx, &x, &y) == 1 &&
           x == 0x03 && y == 0x06,
           "get_xy devolve os dois itens gravados");
+    checa(oracle_control_bridge_set_xy(&ctx, 1, 0x03) == 0,
+          "set_xy recusa repetir em Y o item que ja esta em X");
+    checa(oracle_control_bridge_set_xy(&ctx, 0, 0x06) == 0,
+          "set_xy recusa repetir em X o item que ja esta em Y");
     checa(oracle_control_bridge_set_xy(&ctx, 0, 0) == 1,
           "set_xy aceita 0 para esvaziar X");
 

@@ -247,6 +247,19 @@ static void ponte_grava_checksum(uint8_t* e)
     e[PONTE_OFF_CHECK] = ponte_checksum(e);
 }
 
+static void ponte_saneia_duplicado(GBContext* ctx, unsigned slot)
+{
+    uint8_t* e = ctx->eram;
+    unsigned off = ponte_off_par(slot);
+
+    if (e[off] != 0 && e[off] == e[off + 1u]) {
+        boot_log("ponte: save %u tinha o item %02X nos dois cartoes; Y limpo",
+                 slot, (unsigned)e[off]);
+        e[off + 1u] = 0;
+        ponte_grava_checksum(e);
+    }
+}
+
 static void ponte_migra_se_preciso(GBContext* ctx)
 {
     uint8_t slot, a, b, x, y, *e;
@@ -257,12 +270,14 @@ static void ponte_migra_se_preciso(GBContext* ctx)
 
     e = ctx->eram;
     ponte_garante_cabecalho(ctx);
+    ponte_saneia_duplicado(ctx, slot);
     if (ponte_par_migrado(e, slot)) return;
 
     a = ponte_ler0(ctx, A_INV_A);
     b = ponte_ler0(ctx, A_INV_B);
     x = ponte_item_regular(ctx, a) ? a : 0u;
     y = ponte_item_regular(ctx, b) ? b : 0u;
+    if (x != 0 && y == x) y = 0;
     e[ponte_off_par(slot)] = x;
     e[ponte_off_par(slot) + 1u] = y;
     ponte_marca_migrado(e, slot);
@@ -495,6 +510,7 @@ int oracle_control_bridge_get_xy(GBContext* ctx, int* x, int* y)
     ponte_garante_cabecalho(ctx);
     slot = ponte_slot_ativo(ctx);
     if (slot > 2u) return 0;
+    ponte_saneia_duplicado(ctx, slot);
 
     if (x) *x = (int)e[ponte_off_par(slot)];
     if (y) *y = (int)e[ponte_off_par(slot) + 1u];
@@ -504,7 +520,7 @@ int oracle_control_bridge_get_xy(GBContext* ctx, int* x, int* y)
 int oracle_control_bridge_set_xy(GBContext* ctx, int slot, int id)
 {
     uint8_t bslot, *e;
-    unsigned off;
+    unsigned off, outro;
 
     if (!ponte_eram_ok(ctx)) return 0;
     if (slot != 0 && slot != 1) return 0;
@@ -517,6 +533,8 @@ int oracle_control_bridge_set_xy(GBContext* ctx, int slot, int id)
     e = ctx->eram;
     ponte_garante_cabecalho(ctx);
     off = ponte_off_par(bslot) + (unsigned)slot;
+    outro = ponte_off_par(bslot) + (1u - (unsigned)slot);
+    if (id != 0 && e[outro] == (uint8_t)id) return 0;
     e[off] = (uint8_t)id;
     ponte_marca_migrado(e, bslot);
     ponte_grava_checksum(e);

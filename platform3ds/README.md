@@ -22,7 +22,7 @@ paths.
 |---|---|
 | `3ds-toolchain.cmake` | CMake toolchain for devkitARM + libctru, without depending on devkitPro's `3DS.cmake` (which requires the MSYS cmake) |
 | `platform_3ds.c` | maintained copy of the libctru backend (this is the one the build uses) |
-| `platform_3ds.patch` | full diff of the backend against upstream (3,690 lines on 23/12/2026, including the 1.6.2 top-screen blanking when the LCD is off, the 1.6.6 Ages control bridge and the `GBRT_LENTO` diagnostic gate). Regenerate with `cd gbrecomp && git diff --output=../platform3ds/platform_3ds.patch -- runtime/src/platform_3ds.c`; `--output` writes bytes, while a PowerShell `>` would write UTF-16 and break `git apply`. The new files of the port (`boot_log.c`, `boot_log.h`, `sram.c`, `oracle_state.c`, `hud/`, `control_bridge.c`) do not go into it because they live outside the submodule |
+| `platform_3ds.patch` | full diff of the backend against upstream (3,699 lines on 23/12/2026, including the 1.6.2 top-screen blanking when the LCD is off, the 1.6.6 Ages control bridge and the `GBRT_LENTO` diagnostic gate). Regenerate with `cd gbrecomp && git diff --output=../platform3ds/platform_3ds.patch -- runtime/src/platform_3ds.c`; `--output` writes bytes, while a PowerShell `>` would write UTF-16 and break `git apply`. The new files of the port (`boot_log.c`, `boot_log.h`, `sram.c`, `oracle_state.c`, `hud/`, `control_bridge.c`) do not go into it because they live outside the submodule |
 | `control_bridge.c`, `control_bridge.h` | Ages ALBW control bridge: fixed B sword, fixed R shield, X/Y item channels and old-save migration |
 | `aplica-ponte-controle.mjs` | injects the two bridge calls into the generated Ages C; `build.sh` runs it on every build |
 | `control_bridge_test.c` | host test of the bridge, sentinels, parent-item slots, shield and save migration |
@@ -400,8 +400,25 @@ and `ponte-final-biggoron` finished with `resultado=ok` and `escala=1.925`;
 captures and boot logs are in
 `C:\dev\out\albw-redesign\harness\out\bridge-1.6.6\`. The log records the
 migration and the parent-item creation for X and Y. Physical hardware was not
-tested in this round, and the lower-screen redraw (ITEMS, GEAR, PROGRESS and the
-old A/B labels) is the next front.
+tested in this round, and the lower-screen redraw (ITEMS, GEAR and PROGRESS) is
+the next front.
+
+## 1.6.7: unique X/Y and the A/B labels removed (23/12/2026)
+
+- X and Y cannot hold the same item ID. `set_xy` rejects the duplicate, the
+  migration keeps the item only in X when old A and B are the same, and a 1.6.6
+  save that already has X=Y is sanitized on read (Y cleared, checksum rewritten).
+- The ITEMS cards no longer draw the small A/B labels. The hint now reads
+  `A/X:X Y:Y TAP:CARD SEL:RINGS` (PT: `A/X:X Y:Y TOQUE:CARTAO SEL:ANEIS`). The
+  GEAR cards label the X/Y items as X and Y, and the gear diagnostic log prints
+  `X ... Y ...`.
+- Proof: host suite with 25 bridge asserts; Azahar run `ponte167-final` with
+  `resultado=ok` and `escala=1.925`. Captures in
+  `C:\dev\out\albw-redesign\harness\out\bridge-1.6.7\`: the `03-jogo-topo` shot
+  shows X with the boomerang and Y empty after an old A=B=06 save migrates to
+  X=06, Y=00; the `05-itens-baixo` shot shows the cards without A/B; the
+  `06-gear-baixo` shot shows X/Y in GEAR. Physical hardware and the SD upload
+  were not tested.
 
 ## Wide top screen validation (15/12/2026)
 

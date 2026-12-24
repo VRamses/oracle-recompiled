@@ -1,5 +1,5 @@
 diff --git a/runtime/src/platform_3ds.c b/runtime/src/platform_3ds.c
-index 9d2157a..6f37448 100644
+index 9d2157a..79cf11e 100644
 --- a/runtime/src/platform_3ds.c
 +++ b/runtime/src/platform_3ds.c
 @@ -1,86 +1,237 @@
@@ -274,7 +274,7 @@ index 9d2157a..6f37448 100644
      }
  }
  
-@@ -104,176 +259,3285 @@ static void xb_on_audio_sample(GBContext* ctx, int16_t left, int16_t right)
+@@ -104,176 +259,3294 @@ static void xb_on_audio_sample(GBContext* ctx, int16_t left, int16_t right)
  {
      (void)ctx;
      int nw = (g_aw + 1) & (ARING - 1);
@@ -2551,6 +2551,15 @@ index 9d2157a..6f37448 100644
 +
 +    atual = botao ? g_itens.item_b : g_itens.item_a;
 +    if (atual == id) return 1;
++    {
++        const int outro = botao ? g_itens.item_a : g_itens.item_b;
++
++        if (id == outro) {
++            boot_log("ages: item %02X ja esta no cartao %s; X/Y nao repetem",
++                     (unsigned)id, botao ? "X" : "Y");
++            return 0;
++        }
++    }
 +
 +    if (!oracle_write_item_slot(g_ctx, sel, atual)) {
 +        boot_log("ages: falha ao devolver item %02X ao slot %d",
@@ -2883,7 +2892,7 @@ index 9d2157a..6f37448 100644
 +             g_itens.ages_obtidos[2], g_itens.ages_obtidos[3],
 +             g_itens.ages_obtidos[4], g_itens.ages_obtidos[5],
 +             g_itens.ages_obtidos[6], g_itens.ages_obtidos[7]);
-+    boot_log("gear: A %d B %d espada %d escudo %d ess %d pecas %d",
++    boot_log("gear: X %d Y %d espada %d escudo %d ess %d pecas %d",
 +             g_itens.item_a, g_itens.item_b, g_itens.ages_espada_nivel,
 +             g_itens.ages_escudo_nivel, g_itens.ages_essencias,
 +             g_itens.ages_heart_pieces);
@@ -3664,7 +3673,7 @@ index 9d2157a..6f37448 100644
  
  #define SS_WRAM 0x8000
  #define SS_VRAM 0x4000
-@@ -285,8 +3549,10 @@ void gb_platform_save_state(GBContext* ctx)
+@@ -285,8 +3558,10 @@ void gb_platform_save_state(GBContext* ctx)
  {
      if (!ctx) return;
      mkdir("sdmc:/3ds", 0777);
@@ -3677,7 +3686,7 @@ index 9d2157a..6f37448 100644
      if (!f) return;
  
      uint32_t magic = STATE_MAGIC, ver = STATE_VERSION;
-@@ -318,7 +3584,9 @@ void gb_platform_save_state(GBContext* ctx)
+@@ -318,7 +3593,9 @@ void gb_platform_save_state(GBContext* ctx)
  void gb_platform_load_state(GBContext* ctx)
  {
      if (!ctx) return;
