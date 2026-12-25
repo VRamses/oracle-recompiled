@@ -147,21 +147,26 @@ static const char* const g_texto[HUD_T_TOTAL][HUD_LANG_TOTAL] = {
                                "TOQUE NUM ANEL PARA EQUIPAR" },
     [HUD_T_AGES_START_SEL] = { "SAVE: START+SELECT IN GAME",
                                "SALVAR: START+SELECT NO JOGO" },
-    [HUD_T_AGES_ITEM_HINT]= { "A/X:X Y:Y TAP:CARD SEL:RINGS",
-                              "A/X:X Y:Y TOQUE:CARTAO SEL:ANEIS" },
+    [HUD_T_AGES_ITEM_HINT]= { "X:SET X  Y:SET Y  TAP:CARD  SEL:RINGS",
+                              "X:SET X Y:SET Y TOQUE:CARTAO SEL:ANEIS" },
     [HUD_T_AGES_PREV]      = { "PREV", "ANT" },
     [HUD_T_AGES_NEXT]      = { "NEXT", "PROX" },
+    [HUD_T_AGES_CLOSE]     = { "CLOSE", "FECHAR" },
+    [HUD_T_AGES_INFO]      = { "INFO", "INFO" },
 
     /* GEAR (visao geral somente leitura) */
     [HUD_T_AGES_GEAR]        = { "GEAR", "GEAR" },
-    [HUD_T_AGES_VIEW_ONLY]   = { "VIEW ONLY", "SO VISAO" },
     [HUD_T_AGES_EQUIPMENT]   = { "EQUIPMENT", "EQUIPAMENTO" },
-    [HUD_T_AGES_KEY_ITEMS]   = { "KEY ITEMS", "ITENS-CHAVE" },
+    [HUD_T_AGES_PROGRESS]    = { "PROGRESS", "PROGRESSO" },
     [HUD_T_AGES_HEARTS]      = { "HEARTS", "CORACOES" },
     [HUD_T_AGES_ESSENCES]    = { "ESSENCES", "ESSENCIAS" },
     [HUD_T_AGES_HEART_PIECES]= { "PIECES", "PECAS" },
     [HUD_T_AGES_SWORD]       = { "SWORD", "ESPADA" },
     [HUD_T_AGES_SHIELD]      = { "SHIELD", "ESCUDO" },
+
+    /* CAMPO (mapa compacto, fora do menu) */
+    [HUD_T_AGES_NO_MAP]      = { "NO MAP", "SEM MAPA" },
+    [HUD_T_AGES_IN_ROOM]     = { "IN THIS ROOM", "NESTA SALA" },
 };
 
 #undef EN

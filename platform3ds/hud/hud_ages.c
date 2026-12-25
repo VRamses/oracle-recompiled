@@ -3,12 +3,13 @@
  *
  * O visual replica a paleta e os motivos do menu START original do Ages
  * (medidos em C:\dev\out\ages-start): fundo branco, faixa creme, borda de
- * corrente roxa com elos rosa, texto preto/roxo, gema verde de rupees e
- * dourado. A organizacao dos botoes segue o ALBW: GEAR fica a esquerda no
- * rodape e e uma visao geral somente leitura (equipamento, progresso e aneis,
- * sem equipar nada); ITENS fica a direita, e a face principal, o estado padrao
- * e a unica tela de equipar. RINGS e uma subpagina de ITENS (botao no topo ou
- * Select), nao uma aba de rodape; o mapa continua acessivel pelo botao MAPA.
+ * corrente roxa com elos rosa, texto preto/roxo, gema vermelha de rupees
+ * (tile nativo 0x09) e dourado. A organizacao dos botoes segue o ALBW: fora
+ * do menu aparece o CAMPO, com mapa compacto, rupias e cartoes X/Y/B; no
+ * rodape, GEAR fica a esquerda e e uma visao geral somente leitura
+ * (equipamento, progresso e aneis, sem equipar nada); ITENS fica a direita e
+ * e a tela de equipar. RINGS e subpagina de ITENS (botao no topo ou Select),
+ * nao uma aba de rodape; o mapa detalhado e o INFO, botao no topo do campo.
  * A pausa (Start) so oferece CONTINUAR e SAIR.
  *
  * Nada aqui le RAM do jogo nem usa libctru: entra o framebuffer linear
@@ -50,8 +51,8 @@
 #define AG_ROXO         0x694Du  /* (104, 40,104) borda externa e texto     */
 #define AG_ROXO_ESC     0x4088u  /* ( 64, 16, 64) fundo e sombra            */
 #define AG_DOURADO      0xFE08u  /* (248,192, 64) filete e contorno         */
-#define AG_VERDE        0x25CAu  /* ( 32,184, 80) gema de rupees            */
-#define AG_VERDE_ESC    0x0A42u  /* ( 16, 72, 16) sombra da gema            */
+#define AG_VERDE        0x25CAu  /* ( 32,184, 80) anel de fallback           */
+#define AG_RUPEIA       0xE843u  /* (232,  8, 24) gema vermelha do tile 0x09 */
 #define AG_LARANJA      0xFC43u  /* (248,136, 24) anel de fallback          */
 #define AG_AZUL         0x2C9Fu  /* ( 40,144,248) detalhe                   */
 #define AG_LAVANDA      0xB59Eu  /* (176,176,240) anel de fallback          */
@@ -69,14 +70,39 @@
 #define ABA_Y           202
 #define ABA_W           146
 #define ABA_H           28
-#define MAPA_BOTAO_X    100
-#define MAPA_BOTAO_Y    16
-#define MAPA_BOTAO_W    56
-#define MAPA_BOTAO_H    18
-#define CFG_BOTAO_X     160
-#define CFG_BOTAO_Y     16
+/* Botoes da faixa de cima (22 px de altura, 2 px de contorno). */
+#define TOPO_BOTAO_Y    15
+#define TOPO_BOTAO_H    22
+#define INFO_BOTAO_X    248
+#define INFO_BOTAO_W    56
+#define RINGS_BOTAO_X   176
+#define RINGS_BOTAO_W   56
+#define CFG_BOTAO_X     168
 #define CFG_BOTAO_W     64
-#define CFG_BOTAO_H     18
+#define FECHAR_BOTAO_X  240
+#define FECHAR_BOTAO_W  64
+
+/* CAMPO (mapa compacto, fora do menu) */
+#define CAMPO_PAINEL_X  20
+#define CAMPO_PAINEL_Y  44
+#define CAMPO_PAINEL_W  160
+#define CAMPO_PAINEL_H  148
+#define CAMPO_MAPA_D_X  32
+#define CAMPO_MAPA_D_Y  50
+#define CAMPO_MAPA_D_PASSO 17
+#define CAMPO_MAPA_D_LADO 16
+#define CAMPO_MAPA_W_X  35
+#define CAMPO_MAPA_W_Y  53
+#define CAMPO_MAPA_W_PASSO 19
+#define CAMPO_MAPA_W_LADO 17
+#define CAMPO_VAZIO_Y   108
+#define CAMPO_RUPIA_X   224
+#define CAMPO_RUPIA_Y   44
+#define CAMPO_CARTAO_X  224
+#define CAMPO_CARTAO_W  80
+#define CAMPO_CARTAO_H  40
+#define CAMPO_CARTAO_Y  62
+#define CAMPO_CARTAO_PASSO 44
 
 /* ITENS */
 #define GRADE_X         20
@@ -444,23 +470,31 @@ static void desenha_anel(uint16_t* fb, int w, int h, int x, int y, int lado,
 }
 
 /* --- Gema de rupees -------------------------------------------------------
- * Hexagono verde de 12x16 com brilho branco e sombra, como o contador do
- * menu START. */
+ * Tile nativo 0x09 do HUD do Ages (8x8, ampliado 2x para 16x16): contorno
+ * preto e corpo vermelho, como no contador do menu START. O tile original
+ * esta em gfx_hud.png do desasm; '.' e transparente, 'o' e preto e '#' e o
+ * vermelho da gema. */
 static void gema_rupee(uint16_t* fb, int w, int h, int x, int y)
 {
-    const int cx = x + 6;
+    static const char* const px[8] = {
+        "........",
+        "....oooo",
+        "...o...o",
+        "..o...#o",
+        ".o..###o",
+        ".o####o.",
+        ".oo##o..",
+        ".oooo..."
+    };
 
-    for (int i = 0; i < 16; ++i) {
-        const int d = (i < 8) ? i : 15 - i;
-        const int meia = 1 + (d * 5) / 7;
-        hud_fill_rect(fb, w, h, cx - meia, y + i, meia * 2, 1, AG_VERDE);
-        if (i >= 2 && i <= 13) {
-            hud_fill_rect(fb, w, h, cx - meia, y + i, 1, 1, AG_VERDE_ESC);
-            hud_fill_rect(fb, w, h, cx + meia - 1, y + i, 1, 1, AG_VERDE_ESC);
+    for (int py = 0; py < 8; ++py) {
+        for (int i = 0; i < 8; ++i) {
+            const char c = px[py][i];
+            if (c == '.') continue;
+            hud_fill_rect(fb, w, h, x + i * 2, y + py * 2, 2, 2,
+                          c == '#' ? AG_RUPEIA : AG_PRETO);
         }
     }
-    hud_fill_rect(fb, w, h, cx - 2, y + 4, 2, 3, AG_BRANCO);
-    hud_fill_rect(fb, w, h, cx + 1, y + 10, 2, 2, AG_VERDE_ESC);
 }
 
 /* --- Botoes e abas -------------------------------------------------------- */
@@ -495,8 +529,10 @@ static void aba_rodape(uint16_t* fb, int w, int h, int x, const char* rotulo,
 static void desenha_topo(uint16_t* fb, int w, int h, const hud_itens_state_t* st)
 {
     const hud_state_t* hs = st->hud;
+    const hud_map_t* dm = hs ? &hs->map : 0;
+    const hud_world_t* wm = hs ? &hs->world : 0;
     int tid;
-    char buf[16];
+    char rotulo[24];
 
     hud_fill_rect(fb, w, h, BORDA_W, TOPO_Y, w - 2 * BORDA_W, TOPO_H,
                   AG_CREME);
@@ -505,30 +541,66 @@ static void desenha_topo(uint16_t* fb, int w, int h, const hud_itens_state_t* st
     hud_fill_rect(fb, w, h, BORDA_W, CONTEUDO_Y, w - 2 * BORDA_W, 1,
                   AG_ROXO_ESC);
 
-    if (st->ages_tela == HUD_AGES_ITENS)
+    rotulo[0] = '\0';
+    switch (st->ages_tela) {
+    case HUD_AGES_MAPA:
+        tid = HUD_T_AGES_INFO;
+        break;
+    case HUD_AGES_ITENS:
         tid = HUD_T_TAB_ITEMS;
-    else if (st->ages_tela == HUD_AGES_MAPA)
-        tid = HUD_T_TAB_MAP;
-    else if (st->ages_tela == HUD_AGES_GEAR)
-        tid = HUD_T_AGES_GEAR;
-    else
+        break;
+    case HUD_AGES_ANEIS:
         tid = HUD_T_AGES_RINGS;
+        break;
+    case HUD_AGES_GEAR:
+        tid = HUD_T_AGES_GEAR;
+        break;
+    default: /* CAMPO */
+        tid = HUD_T_TAB_MAP;
+        if (dm && dm->valid && dm->layout_bank >= 0)
+            snprintf(rotulo, sizeof(rotulo), hud_str(HUD_T_FLOOR),
+                     dm->floor_name);
+        else if (wm && wm->valid)
+            normaliza(rotulo, sizeof(rotulo), wm->era_name);
+        break;
+    }
     hud_text(fb, w, h, 16, 17, hud_str(tid), AG_PRETO, 2);
+    if (rotulo[0])
+        hud_text(fb, w, h, 16 + hud_text_width(hud_str(tid), 2) + 12, 22,
+                 rotulo, AG_ROXO, 1);
 
-    if (st->ages_tela != HUD_AGES_MAPA)
-        botao_pequeno(fb, w, h, MAPA_BOTAO_X, MAPA_BOTAO_Y, MAPA_BOTAO_W,
-                      MAPA_BOTAO_H, hud_str(HUD_T_TAB_MAP), 0);
-    if (st->ages_tela == HUD_AGES_GEAR)
-        botao_pequeno(fb, w, h, CFG_BOTAO_X, CFG_BOTAO_Y, CFG_BOTAO_W,
-                      CFG_BOTAO_H, hud_str(HUD_T_TAB_CONFIG), st->ages_cfg);
-    else if (st->ages_tela == HUD_AGES_ITENS ||
-             st->ages_tela == HUD_AGES_ANEIS)
-        botao_pequeno(fb, w, h, CFG_BOTAO_X, CFG_BOTAO_Y, CFG_BOTAO_W,
-                      CFG_BOTAO_H,
-                      hud_str(st->ages_tela == HUD_AGES_ITENS
-                                  ? HUD_T_AGES_RINGS : HUD_T_TAB_ITEMS),
-                      0);
-
+    switch (st->ages_tela) {
+    case HUD_AGES_MAPA:
+        botao_pequeno(fb, w, h, FECHAR_BOTAO_X, TOPO_BOTAO_Y,
+                      FECHAR_BOTAO_W, TOPO_BOTAO_H,
+                      hud_str(HUD_T_AGES_CLOSE), 0);
+        break;
+    case HUD_AGES_ITENS:
+        botao_pequeno(fb, w, h, RINGS_BOTAO_X, TOPO_BOTAO_Y, RINGS_BOTAO_W,
+                      TOPO_BOTAO_H, hud_str(HUD_T_AGES_RINGS), 0);
+        botao_pequeno(fb, w, h, FECHAR_BOTAO_X, TOPO_BOTAO_Y,
+                      FECHAR_BOTAO_W, TOPO_BOTAO_H,
+                      hud_str(HUD_T_AGES_CLOSE), 0);
+        break;
+    case HUD_AGES_ANEIS:
+        botao_pequeno(fb, w, h, RINGS_BOTAO_X, TOPO_BOTAO_Y, RINGS_BOTAO_W,
+                      TOPO_BOTAO_H, hud_str(HUD_T_TAB_ITEMS), 0);
+        botao_pequeno(fb, w, h, FECHAR_BOTAO_X, TOPO_BOTAO_Y,
+                      FECHAR_BOTAO_W, TOPO_BOTAO_H,
+                      hud_str(HUD_T_AGES_CLOSE), 0);
+        break;
+    case HUD_AGES_GEAR:
+        botao_pequeno(fb, w, h, CFG_BOTAO_X, TOPO_BOTAO_Y, CFG_BOTAO_W,
+                      TOPO_BOTAO_H, hud_str(HUD_T_TAB_CONFIG), st->ages_cfg);
+        botao_pequeno(fb, w, h, FECHAR_BOTAO_X, TOPO_BOTAO_Y,
+                      FECHAR_BOTAO_W, TOPO_BOTAO_H,
+                      hud_str(HUD_T_AGES_CLOSE), 0);
+        break;
+    default: /* CAMPO */
+        botao_pequeno(fb, w, h, INFO_BOTAO_X, TOPO_BOTAO_Y, INFO_BOTAO_W,
+                      TOPO_BOTAO_H, hud_str(HUD_T_AGES_INFO), 0);
+        break;
+    }
 }
 
 /* --- Barra GEAR / ITENS --------------------------------------------------- */
@@ -548,10 +620,38 @@ static void desenha_barra(uint16_t* fb, int w, int h,
 
 /* --- Tela ITENS ----------------------------------------------------------- */
 
+/* Nome do cartao X/Y: cabe em uma linha de ate 11 caracteres (88 px, de
+ * x+6 a x+93). Acima disso quebra em duas linhas, com a primeira em ate 7
+ * para nao invadir o icone em x+62; o espaco e preservado quando as duas
+ * metades cabem. Nome sem corte valido, como GRAVEYARD KEY, fica em uma
+ * linha de 11 (o nome completo aparece no rodape ao selecionar o item). */
+static int quebra_cartao(char* l1, int t1, char* l2, int t2, const char* s)
+{
+    int n = (int)strlen(s);
+    int i;
+
+    if (n <= 11) {
+        snprintf(l1, (size_t)t1, "%s", s);
+        if (t2 > 0) l2[0] = '\0';
+        return 1;
+    }
+    for (i = 1; i < n - 1; ++i) {
+        if (s[i] != ' ') continue;
+        if (i > 7 || n - i - 1 > 11) continue;
+        snprintf(l1, (size_t)t1, "%.*s", i, s);
+        snprintf(l2, (size_t)t2, "%s", s + i + 1);
+        return 2;
+    }
+    snprintf(l1, (size_t)t1, "%.*s", 11, s);
+    if (t2 > 0) l2[0] = '\0';
+    return 1;
+}
+
 static void cartao_botao(uint16_t* fb, int w, int h, int x, int y,
                          const char* letra, int id)
 {
-    char buf[32];
+    char buf[32], l1[32], l2[32];
+    int linhas;
 
     hud_fill_rect(fb, w, h, x, y, CARTAO_W, CARTAO_H, AG_CREME);
     hud_stroke_rect(fb, w, h, x, y, CARTAO_W, CARTAO_H, 2, AG_ROXO);
@@ -560,13 +660,17 @@ static void cartao_botao(uint16_t* fb, int w, int h, int x, int y,
     hud_text(fb, w, h, x + 8, y + 5, letra, AG_ROXO_ESC, 2);
 
     if (id > 0) {
-        if (!icone_item(fb, w, h, x + 60, y + 6, id, 2))
-            fallback_item(fb, w, h, x + 60, y + 6, 32, 32, id);
+        if (!icone_item(fb, w, h, x + 62, y + 6, id, 2))
+            fallback_item(fb, w, h, x + 62, y + 6, 32, 32, id);
     }
     nome_item(buf, sizeof(buf), id);
-    limita(buf, 10);
-    texto(fb, w, h, x + 8, y + 42, buf,
-          id > 0 ? AG_PRETO : AG_ROXO);
+    linhas = quebra_cartao(l1, (int)sizeof(l1), l2, (int)sizeof(l2), buf);
+    if (linhas == 1) {
+        texto(fb, w, h, x + 6, y + 42, l1, id > 0 ? AG_PRETO : AG_ROXO);
+    } else {
+        texto(fb, w, h, x + 6, y + 34, l1, id > 0 ? AG_PRETO : AG_ROXO);
+        texto(fb, w, h, x + 6, y + 42, l2, id > 0 ? AG_PRETO : AG_ROXO);
+    }
 }
 
 static void desenha_itens(uint16_t* fb, int w, int h,
@@ -650,17 +754,21 @@ static int quebra_nome(char* l1, int t1, char* l2, int t2, const char* s)
     return 2;
 }
 
-static void selo_gear(uint16_t* fb, int w, int h, int x, int y,
-                      const char* selo)
+/* Selo de 10 px de altura: o cartao de 64 px precisa do resto para o icone
+ * de 32 px e o nome. O do slot e roxo com letra creme; o de nivel e rosa com
+ * letra branca, como no mockup. */
+static void selo_gear(uint16_t* fb, int w, int h, int x, int y, int bw,
+                      const char* selo, int rosa)
 {
-    hud_fill_rect(fb, w, h, x, y, 20, 14, AG_ROXO_ESC);
-    hud_stroke_rect(fb, w, h, x, y, 20, 14, 1, AG_DOURADO);
-    texto_centrado_em(fb, w, h, x, 20, y + 3, selo, AG_BRANCO, 1);
+    hud_fill_rect(fb, w, h, x, y, bw, 10, rosa ? AG_ROSA : AG_ROXO_ESC);
+    hud_stroke_rect(fb, w, h, x, y, bw, 10, 1, AG_DOURADO);
+    texto_centrado_em(fb, w, h, x, bw, y + 1, selo,
+                      rosa ? AG_BRANCO : AG_CREME, 1);
 }
 
 static void cartao_gear(uint16_t* fb, int w, int h, int x, int y,
-                        const char* selo, const char* nome, int id,
-                        int tem_arte)
+                        const char* slot, const char* nivel, const char* nome,
+                        int id, int tem_arte)
 {
     char l1[16], l2[16];
     int linhas;
@@ -669,25 +777,27 @@ static void cartao_gear(uint16_t* fb, int w, int h, int x, int y,
     hud_stroke_rect(fb, w, h, x, y, GEAR_CARTAO_W, GEAR_CARTAO_H, 2,
                     AG_ROXO);
     hud_stroke_rect(fb, w, h, x + 3, y + 3, GEAR_CARTAO_W - 6,
-                    GEAR_CARTAO_H - 6, 1,
-                    tem_arte ? AG_DOURADO : AG_CREME_CLARO);
-    selo_gear(fb, w, h, x + 4, y + 4, selo);
+                    GEAR_CARTAO_H - 6, 1, AG_DOURADO);
+    selo_gear(fb, w, h, x + 4, y + 3, 18, slot, 0);
+    if (nivel && nivel[0])
+        selo_gear(fb, w, h, x + 44, y + 3, 20, nivel, 1);
 
     if (tem_arte) {
-        if (!icone_item(fb, w, h, x + 18, y + 6, id, 2))
-            fallback_item(fb, w, h, x + 18, y + 6, 32, 32, id);
+        if (!icone_item(fb, w, h, x + 18, y + 13, id, 2))
+            fallback_item(fb, w, h, x + 18, y + 13, 32, 32, id);
     } else {
-        texto_centrado_em(fb, w, h, x + 18, 32, y + 18, "-", AG_ROXO, 1);
+        texto_centrado_em(fb, w, h, x + 2, GEAR_CARTAO_W - 4, y + 27, "-",
+                          AG_ROXO, 2);
     }
 
     linhas = quebra_nome(l1, (int)sizeof(l1), l2, (int)sizeof(l2), nome);
     if (linhas == 1) {
-        texto_centrado_em(fb, w, h, x + 2, GEAR_CARTAO_W - 4, y + 46,
+        texto_centrado_em(fb, w, h, x + 2, GEAR_CARTAO_W - 4, y + 49,
                           l1, tem_arte ? AG_PRETO : AG_ROXO, 1);
     } else {
-        texto_centrado_em(fb, w, h, x + 2, GEAR_CARTAO_W - 4, y + 40,
+        texto_centrado_em(fb, w, h, x + 2, GEAR_CARTAO_W - 4, y + 45,
                           l1, tem_arte ? AG_PRETO : AG_ROXO, 1);
-        texto_centrado_em(fb, w, h, x + 2, GEAR_CARTAO_W - 4, y + 50,
+        texto_centrado_em(fb, w, h, x + 2, GEAR_CARTAO_W - 4, y + 53,
                           l2, tem_arte ? AG_PRETO : AG_ROXO, 1);
     }
 }
@@ -710,7 +820,6 @@ static void desenha_gear(uint16_t* fb, int w, int h,
     };
     const hud_state_t* hs = st->hud;
     char buf[32], nome[32], selo[8];
-    const char* vis;
     int ativo = anel_ativo_id(st);
     int espada = st->ages_espada_nivel;
     int escudo = st->ages_escudo_nivel;
@@ -721,32 +830,30 @@ static void desenha_gear(uint16_t* fb, int w, int h,
 
     texto(fb, w, h, 16, GEAR_SECAO_Y, hud_str(HUD_T_AGES_EQUIPMENT),
           AG_ROXO_ESC);
-    vis = hud_str(HUD_T_AGES_VIEW_ONLY);
-    texto(fb, w, h, 304 - hud_text_width(vis, 1), GEAR_SECAO_Y, vis,
-          AG_ROSA);
 
-    nome_item(nome, sizeof(nome), st->item_a);
-    cartao_gear(fb, w, h, GEAR_CARTAO_X, GEAR_CARTAO_Y, "X", nome,
-                st->item_a, st->item_a > 0);
-    nome_item(nome, sizeof(nome), st->item_b);
-    cartao_gear(fb, w, h, GEAR_CARTAO_X + GEAR_CARTAO_PASSO, GEAR_CARTAO_Y,
-                "Y", nome, st->item_b, st->item_b > 0);
-
+    /* B e R sao fixos no Ages (espada e escudo); X e Y vem da ponte. */
     if (espada >= 1 && espada <= 3)
         snprintf(selo, sizeof(selo), "L%d", espada);
     else
-        snprintf(selo, sizeof(selo), "%s", espada < 0 ? "?" : "-");
-    cartao_gear(fb, w, h, GEAR_CARTAO_X + 2 * GEAR_CARTAO_PASSO,
-                GEAR_CARTAO_Y, selo, hud_str(HUD_T_AGES_SWORD),
-                GEAR_ITEM_ESPADA, espada >= 1 && espada <= 3);
+        snprintf(selo, sizeof(selo), "%s", espada < 0 ? "?" : "");
+    cartao_gear(fb, w, h, GEAR_CARTAO_X, GEAR_CARTAO_Y, "B", selo,
+                hud_str(HUD_T_AGES_SWORD), GEAR_ITEM_ESPADA,
+                espada >= 1 && espada <= 3);
 
     if (escudo >= 1 && escudo <= 3)
         snprintf(selo, sizeof(selo), "L%d", escudo);
     else
-        snprintf(selo, sizeof(selo), "%s", escudo < 0 ? "?" : "-");
+        snprintf(selo, sizeof(selo), "%s", escudo < 0 ? "?" : "");
+    cartao_gear(fb, w, h, GEAR_CARTAO_X + GEAR_CARTAO_PASSO, GEAR_CARTAO_Y,
+                "R", selo, hud_str(HUD_T_AGES_SHIELD), GEAR_ITEM_ESCUDO,
+                escudo >= 1 && escudo <= 3);
+
+    nome_item(nome, sizeof(nome), st->item_a);
+    cartao_gear(fb, w, h, GEAR_CARTAO_X + 2 * GEAR_CARTAO_PASSO,
+                GEAR_CARTAO_Y, "X", "", nome, st->item_a, st->item_a > 0);
+    nome_item(nome, sizeof(nome), st->item_b);
     cartao_gear(fb, w, h, GEAR_CARTAO_X + 3 * GEAR_CARTAO_PASSO,
-                GEAR_CARTAO_Y, selo, hud_str(HUD_T_AGES_SHIELD),
-                GEAR_ITEM_ESCUDO, escudo >= 1 && escudo <= 3);
+                GEAR_CARTAO_Y, "Y", "", nome, st->item_b, st->item_b > 0);
 
     /* painel esquerdo: progresso (coracoes, essencias, pecas) */
     hud_fill_rect(fb, w, h, GEAR_ESQ_X, GEAR_PAINEL_Y, GEAR_ESQ_W,
@@ -756,7 +863,7 @@ static void desenha_gear(uint16_t* fb, int w, int h,
     hud_stroke_rect(fb, w, h, GEAR_ESQ_X + 3, GEAR_PAINEL_Y + 3,
                     GEAR_ESQ_W - 6, GEAR_PAINEL_H - 6, 1, AG_DOURADO);
     texto(fb, w, h, GEAR_ESQ_X + 8, GEAR_PAINEL_Y + 5,
-          hud_str(HUD_T_AGES_KEY_ITEMS), AG_ROXO_ESC);
+          hud_str(HUD_T_AGES_PROGRESS), AG_ROXO_ESC);
 
     for (int i = 0; i < 3; ++i) {
         const int ry = GEAR_PAINEL_Y + 18 + i * 16;
@@ -823,15 +930,10 @@ static void desenha_gear(uint16_t* fb, int w, int h,
         const int sy = GEAR_PAINEL_Y + 49;
         const int id = st->ages_caixa[i];
 
-        if (id >= 0) {
-            hud_fill_rect(fb, w, h, sx, sy, 16, 16, AG_BRANCO);
-            hud_stroke_rect(fb, w, h, sx, sy, 16, 16, 1, AG_DOURADO);
+        hud_fill_rect(fb, w, h, sx, sy, 16, 16, AG_CREME);
+        hud_stroke_rect(fb, w, h, sx, sy, 16, 16, 1, AG_DOURADO);
+        if (id >= 0)
             desenha_anel(fb, w, h, sx, sy, 16, id);
-        } else {
-            hud_fill_rect(fb, w, h, sx, sy, 16, 16, AG_ROXO_ESC);
-            hud_stroke_rect(fb, w, h, sx, sy, 16, 16, 1, AG_ROXO);
-            texto_centrado_em(fb, w, h, sx, 16, sy + 4, "-", AG_ROXO, 1);
-        }
         if (ativo >= 0 && id == ativo)
             hud_stroke_rect(fb, w, h, sx, sy, 16, 16, 2, AG_ROSA);
     }
@@ -1110,6 +1212,110 @@ static void linha_anel_mapa(uint16_t* fb, int w, int h,
     texto(fb, w, h, x, y + 12, nome, AG_PRETO);
 }
 
+/* --- Tela CAMPO (mapa compacto, fora do menu) ----------------------------- */
+
+/* Cartao do trilho X/Y/B: letra no canto, arte 32x32 a direita e, quando faz
+ * falta, o nivel da espada (L1..L3) ou o aviso de vazio. O campo nao repete o
+ * nome do item: o espaco e curto e o icone ja identifica. */
+static void cartao_campo(uint16_t* fb, int w, int h, int y, const char* letra,
+                         int id, const char* rodape)
+{
+    const int x = CAMPO_CARTAO_X;
+    const int vazio = (id <= 0);
+
+    hud_fill_rect(fb, w, h, x, y, CAMPO_CARTAO_W, CAMPO_CARTAO_H, AG_CREME);
+    hud_stroke_rect(fb, w, h, x, y, CAMPO_CARTAO_W, CAMPO_CARTAO_H, 2,
+                    AG_ROXO);
+    hud_stroke_rect(fb, w, h, x + 3, y + 3, CAMPO_CARTAO_W - 6,
+                    CAMPO_CARTAO_H - 6, 1,
+                    vazio ? AG_CREME_CLARO : AG_DOURADO);
+    hud_text(fb, w, h, x + 6, y + 4, letra, AG_ROXO_ESC, 2);
+    if (id > 0) {
+        if (!icone_item(fb, w, h, x + 40, y + 4, id, 2))
+            fallback_item(fb, w, h, x + 40, y + 4, 32, 32, id);
+    }
+    if (rodape && rodape[0])
+        texto(fb, w, h, x + 6, y + 24, rodape, AG_ROXO);
+}
+
+/* A tela de campo e o estado de repouso: mapa compacto a esquerda, rupias e
+ * o trilho X/Y/B a direita. Nao depende das abas do rodape (que ficam
+ * inativas aqui); Select abre ITENS e L abre GEAR no jogo. Sem mapa valido, o
+ * painel mostra duas linhas curtas em vez de sumir. */
+static void desenha_campo(uint16_t* fb, int w, int h,
+                          const hud_itens_state_t* st)
+{
+    const hud_state_t* hs = st->hud;
+    const hud_map_t* dm = hs ? &hs->map : 0;
+    const hud_world_t* wm = hs ? &hs->world : 0;
+    char buf[32];
+    char rodape[8];
+    int nivel;
+
+    hud_fill_rect(fb, w, h, BORDA_W, CONTEUDO_Y, w - 2 * BORDA_W,
+                  CONTEUDO_FIM - CONTEUDO_Y, AG_BRANCO);
+
+    hud_fill_rect(fb, w, h, CAMPO_PAINEL_X, CAMPO_PAINEL_Y, CAMPO_PAINEL_W,
+                  CAMPO_PAINEL_H, AG_BRANCO);
+    hud_stroke_rect(fb, w, h, CAMPO_PAINEL_X, CAMPO_PAINEL_Y, CAMPO_PAINEL_W,
+                    CAMPO_PAINEL_H, 2, AG_ROXO);
+    hud_stroke_rect(fb, w, h, CAMPO_PAINEL_X + 4, CAMPO_PAINEL_Y + 4,
+                    CAMPO_PAINEL_W - 8, CAMPO_PAINEL_H - 8, 1, AG_DOURADO);
+
+    if (dm && dm->valid && dm->layout_bank >= 0) {
+        for (int i = 0; i < 64; ++i) {
+            if (!dm->cells[i]) continue;
+            celula_mapa(fb, w, h,
+                        CAMPO_MAPA_D_X + (i % 8) * CAMPO_MAPA_D_PASSO,
+                        CAMPO_MAPA_D_Y + (i / 8) * CAMPO_MAPA_D_PASSO,
+                        CAMPO_MAPA_D_LADO, dm->state[i]);
+        }
+    } else if (wm && wm->valid) {
+        for (int i = 0; i < HUD_WORLD_JANELA * HUD_WORLD_JANELA; ++i) {
+            if (wm->state[i] == 0) continue;
+            celula_mapa(fb, w, h,
+                        CAMPO_MAPA_W_X +
+                            (i % HUD_WORLD_JANELA) * CAMPO_MAPA_W_PASSO,
+                        CAMPO_MAPA_W_Y +
+                            (i / HUD_WORLD_JANELA) * CAMPO_MAPA_W_PASSO,
+                        CAMPO_MAPA_W_LADO, wm->state[i]);
+        }
+    } else {
+        texto_centrado_em(fb, w, h, CAMPO_PAINEL_X + 4, CAMPO_PAINEL_W - 8,
+                          CAMPO_VAZIO_Y, hud_str(HUD_T_AGES_NO_MAP), AG_ROXO,
+                          1);
+        texto_centrado_em(fb, w, h, CAMPO_PAINEL_X + 4, CAMPO_PAINEL_W - 8,
+                          CAMPO_VAZIO_Y + 12, hud_str(HUD_T_AGES_IN_ROOM),
+                          AG_ROXO, 1);
+    }
+
+    gema_rupee(fb, w, h, CAMPO_RUPIA_X, CAMPO_RUPIA_Y);
+    if (hs && hs->rupees >= 0 && hs->rupees <= 999)
+        snprintf(buf, sizeof(buf), "%03d", hs->rupees);
+    else
+        snprintf(buf, sizeof(buf), "--");
+    hud_text(fb, w, h, CAMPO_RUPIA_X + 22, CAMPO_RUPIA_Y + 1, buf, AG_PRETO, 2);
+
+    cartao_campo(fb, w, h, CAMPO_CARTAO_Y, "X", st->item_a,
+                 st->item_a > 0 ? 0 : hud_str(HUD_T_EMPTY));
+    cartao_campo(fb, w, h, CAMPO_CARTAO_Y + CAMPO_CARTAO_PASSO, "Y",
+                 st->item_b, st->item_b > 0 ? 0 : hud_str(HUD_T_EMPTY));
+    nivel = st->ages_espada_nivel;
+    if (nivel >= 1 && nivel <= 3) {
+        snprintf(rodape, sizeof(rodape), "L%d", nivel);
+        cartao_campo(fb, w, h, CAMPO_CARTAO_Y + 2 * CAMPO_CARTAO_PASSO, "B",
+                     GEAR_ITEM_ESPADA, rodape);
+    } else if (nivel < 0) {
+        cartao_campo(fb, w, h, CAMPO_CARTAO_Y + 2 * CAMPO_CARTAO_PASSO, "B",
+                     0, "?");
+    } else {
+        cartao_campo(fb, w, h, CAMPO_CARTAO_Y + 2 * CAMPO_CARTAO_PASSO, "B",
+                     0, hud_str(HUD_T_EMPTY));
+    }
+}
+
+/* --- Tela MAPA (INFO) ----------------------------------------------------- */
+
 static void desenha_mapa(uint16_t* fb, int w, int h,
                          const hud_itens_state_t* st)
 {
@@ -1177,10 +1383,12 @@ static void desenha_mapa(uint16_t* fb, int w, int h,
     }
 
     texto_centrado_em(fb, w, h, 8, w - 16, 82,
-                      hud_str(HUD_T_NO_MAP_HERE), AG_PRETO, 1);
+                      hud_str(HUD_T_AGES_NO_MAP), AG_PRETO, 1);
+    texto_centrado_em(fb, w, h, 8, w - 16, 96,
+                      hud_str(HUD_T_AGES_IN_ROOM), AG_PRETO, 1);
     if (hs) {
         snprintf(buf, sizeof(buf), hud_str(HUD_T_ROOM), hs->room_id);
-        texto_centrado_em(fb, w, h, 8, w - 16, 102, buf, AG_ROXO, 1);
+        texto_centrado_em(fb, w, h, 8, w - 16, 114, buf, AG_ROXO, 1);
     }
     linha_anel_mapa(fb, w, h, st, 150, 126);
 }
@@ -1276,8 +1484,11 @@ void hud_ages_render(uint16_t* fb, int w, int h,
             desenha_gear(fb, w, h, st);
             break;
         case HUD_AGES_MAPA:
-        default:
             desenha_mapa(fb, w, h, st);
+            break;
+        case HUD_AGES_CAMPO:
+        default:
+            desenha_campo(fb, w, h, st);
             break;
         }
     }
@@ -1398,16 +1609,68 @@ hud_ages_alvo_t hud_ages_hit(const hud_itens_state_t* st, int x, int y,
         return HUD_AGES_ALVO_NENHUM;
     }
 
-    /* Com a configuracao aberta, so o proprio botao CONFIG e os botoes das
-     * linhas respondem; rodape, MAPA e o resto do conteudo ficam inertes. */
-    if (st->ages_cfg) {
-        if (st->ages_tela != HUD_AGES_GEAR) return HUD_AGES_ALVO_NENHUM;
-        if (y >= TOPO_Y && y < CONTEUDO_Y) {
-            if (dentro(x, y, CFG_BOTAO_X, CFG_BOTAO_Y, CFG_BOTAO_W,
-                       CFG_BOTAO_H))
+    /* A configuracao so existe dentro de GEAR; qualquer outro estado com ela
+     * ligada e tratado como inerte, sem alvos fantasmas. */
+    if (st->ages_cfg && st->ages_tela != HUD_AGES_GEAR)
+        return HUD_AGES_ALVO_NENHUM;
+
+    /* Faixa de cima: cada tela tem seus botoes. CLOSE fecha a tela atual;
+     * na configuracao, CONFIG continua alternando e CLOSE volta ao GEAR. */
+    if (y >= TOPO_Y && y < TOPO_Y + TOPO_H) {
+        if (st->ages_cfg && st->ages_tela == HUD_AGES_GEAR) {
+            if (dentro(x, y, CFG_BOTAO_X, TOPO_BOTAO_Y, CFG_BOTAO_W,
+                       TOPO_BOTAO_H))
                 return HUD_AGES_ALVO_CFG;
+            if (dentro(x, y, FECHAR_BOTAO_X, TOPO_BOTAO_Y, FECHAR_BOTAO_W,
+                       TOPO_BOTAO_H))
+                return HUD_AGES_ALVO_FECHAR;
             return HUD_AGES_ALVO_NENHUM;
         }
+        switch (st->ages_tela) {
+        case HUD_AGES_CAMPO:
+            if (dentro(x, y, INFO_BOTAO_X, TOPO_BOTAO_Y, INFO_BOTAO_W,
+                       TOPO_BOTAO_H))
+                return HUD_AGES_ALVO_MAPA;
+            break;
+        case HUD_AGES_MAPA:
+            if (dentro(x, y, FECHAR_BOTAO_X, TOPO_BOTAO_Y, FECHAR_BOTAO_W,
+                       TOPO_BOTAO_H))
+                return HUD_AGES_ALVO_FECHAR;
+            break;
+        case HUD_AGES_ITENS:
+            if (dentro(x, y, RINGS_BOTAO_X, TOPO_BOTAO_Y, RINGS_BOTAO_W,
+                       TOPO_BOTAO_H))
+                return HUD_AGES_ALVO_SUBPAGINA;
+            if (dentro(x, y, FECHAR_BOTAO_X, TOPO_BOTAO_Y, FECHAR_BOTAO_W,
+                       TOPO_BOTAO_H))
+                return HUD_AGES_ALVO_FECHAR;
+            break;
+        case HUD_AGES_ANEIS:
+            if (dentro(x, y, RINGS_BOTAO_X, TOPO_BOTAO_Y, RINGS_BOTAO_W,
+                       TOPO_BOTAO_H))
+                return HUD_AGES_ALVO_SUBPAGINA;
+            if (dentro(x, y, FECHAR_BOTAO_X, TOPO_BOTAO_Y, FECHAR_BOTAO_W,
+                       TOPO_BOTAO_H))
+                return HUD_AGES_ALVO_FECHAR;
+            break;
+        case HUD_AGES_GEAR:
+            if (dentro(x, y, CFG_BOTAO_X, TOPO_BOTAO_Y, CFG_BOTAO_W,
+                       TOPO_BOTAO_H))
+                return HUD_AGES_ALVO_CFG;
+            if (dentro(x, y, FECHAR_BOTAO_X, TOPO_BOTAO_Y, FECHAR_BOTAO_W,
+                       TOPO_BOTAO_H))
+                return HUD_AGES_ALVO_FECHAR;
+            break;
+        default:
+            break;
+        }
+        return HUD_AGES_ALVO_NENHUM;
+    }
+
+    /* Com a configuracao aberta, so as linhas dela respondem; rodape e
+     * conteudo ficam inertes. */
+    if (st->ages_cfg) {
+        if (st->ages_tela != HUD_AGES_GEAR) return HUD_AGES_ALVO_NENHUM;
         if (y >= CONTEUDO_Y && y < CONTEUDO_FIM)
             return hit_cfg(x, y, indice);
         return HUD_AGES_ALVO_NENHUM;
@@ -1420,24 +1683,16 @@ hud_ages_alvo_t hud_ages_hit(const hud_itens_state_t* st, int x, int y,
             return HUD_AGES_ALVO_ABA_ITENS;
         return HUD_AGES_ALVO_NENHUM;
     }
-    if (y >= TOPO_Y && y < CONTEUDO_Y) {
-        if (st->ages_tela != HUD_AGES_MAPA &&
-            dentro(x, y, MAPA_BOTAO_X, MAPA_BOTAO_Y, MAPA_BOTAO_W,
-                   MAPA_BOTAO_H))
-            return HUD_AGES_ALVO_MAPA;
-        if (st->ages_tela == HUD_AGES_GEAR &&
-            dentro(x, y, CFG_BOTAO_X, CFG_BOTAO_Y, CFG_BOTAO_W,
-                   CFG_BOTAO_H))
-            return HUD_AGES_ALVO_CFG;
-        if ((st->ages_tela == HUD_AGES_ITENS ||
-             st->ages_tela == HUD_AGES_ANEIS) &&
-            dentro(x, y, CFG_BOTAO_X, CFG_BOTAO_Y, CFG_BOTAO_W,
-                   CFG_BOTAO_H))
-            return HUD_AGES_ALVO_SUBPAGINA;
-        return HUD_AGES_ALVO_NENHUM;
-    }
 
     switch (st->ages_tela) {
+    case HUD_AGES_CAMPO:
+        if (dentro(x, y, CAMPO_PAINEL_X, CAMPO_PAINEL_Y, CAMPO_PAINEL_W,
+                   CAMPO_PAINEL_H))
+            return HUD_AGES_ALVO_MAPA;
+        if (dentro(x, y, CAMPO_CARTAO_X, CAMPO_CARTAO_Y, CAMPO_CARTAO_W,
+                   2 * CAMPO_CARTAO_PASSO + CAMPO_CARTAO_H))
+            return HUD_AGES_ALVO_CAMPO_ITENS;
+        return HUD_AGES_ALVO_NENHUM;
     case HUD_AGES_ITENS:
         return hit_itens(st, x, y, indice);
     case HUD_AGES_ANEIS:

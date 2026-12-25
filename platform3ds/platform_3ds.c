@@ -1440,8 +1440,9 @@ static void itens_atualiza(void)
             g_itens.ages_anel_sel = g_itens.ages_total_aneis - 1;
     }
 
-    /* Equipamento e progresso da tela GEAR (somente leitura). Os itens X/Y
-     * vem da ponte; aqui ficam os niveis de espada/escudo e o progresso. */
+    /* Equipamento e progresso das telas CAMPO e GEAR (somente leitura). Os
+     * itens X/Y vem da ponte; aqui ficam os niveis de espada/escudo e o
+     * progresso. */
     {
         oracle_gear_t gear;
 
@@ -2092,7 +2093,7 @@ bool gb_platform_init(int scale)
     g_itens.jogo = 1;
 #else
     g_itens.jogo = 0;
-    /* Estado inicial do menu novo do Ages: ITENS na tela de baixo, item 0
+    /* Estado inicial do Ages: CAMPO na tela de baixo (fora do menu), item 0
      * selecionado, sem anel ativo e configuracao fechada. */
     g_itens.selecionado = 0;
     g_itens.ages_tela = HUD_AGES_TELA_PADRAO;
@@ -2844,9 +2845,10 @@ static int ages_menu_roda(GBContext* ctx, int tela_inicial)
         /* L e R sao atalhos para as duas telas irmas: L abre GEAR (a
          * esquerda), R abre ITEMS (a direita), salvo lr_swap no hud.cfg.
          * RINGS e uma subpagina de ITEMS, entao SELECT alterna ITEMS/RINGS.
-         * O menu so fecha com B, SELECT fora de ITEMS/RINGS, ou START pausa.
-         * MAPA tem botao proprio na faixa de cima e e uma tela do menu, nao o
-         * destino do fechamento. */
+         * O menu fecha com B, com CLOSE no topo, com SELECT fora de
+         * ITEMS/RINGS, ou com START pausa; ao fechar, a tela de baixo volta ao
+         * CAMPO. MAPA/INFO tem botao proprio no topo e e uma tela do menu, nao
+         * o destino do fechamento. */
         if (down & idade_tecla_dir()) {
             boot_log("tecla: L/R menu %04X (%s) -> ITEMS (swap %d)",
                      (unsigned)(down & (KEY_L | KEY_R)), idade_nome_lr(down),
@@ -2883,6 +2885,23 @@ static int ages_menu_roda(GBContext* ctx, int tela_inicial)
             } else if (alvo == HUD_AGES_ALVO_MAPA) {
                 ages_sai_aneis(ctx);
                 g_itens.ages_tela = HUD_AGES_MAPA;
+                g_itens.ages_cfg = 0;
+                dirty = 1;
+                continue;
+            } else if (alvo == HUD_AGES_ALVO_FECHAR) {
+                /* CLOSE fecha a tela atual: com a configuracao aberta, volta
+                 * ao GEAR; nas demais, devolve o jogo ao CAMPO. */
+                if (g_itens.ages_cfg) {
+                    g_itens.ages_cfg = 0;
+                    dirty = 1;
+                    continue;
+                }
+                ages_sai_aneis(ctx);
+                break;
+            } else if (alvo == HUD_AGES_ALVO_CAMPO_ITENS) {
+                /* Coluna X/Y/B do CAMPO: abre ITEMS para trocar os itens. */
+                ages_sai_aneis(ctx);
+                g_itens.ages_tela = HUD_AGES_ITENS;
                 g_itens.ages_cfg = 0;
                 dirty = 1;
                 continue;
@@ -3000,11 +3019,11 @@ static int ages_menu_roda(GBContext* ctx, int tela_inicial)
             if (down & KEY_DDOWN)  sel = (sel + 4) % HUD_ITENS_SLOTS;
             g_itens.selecionado = sel;
 
-            if (down & (KEY_A | KEY_X)) ages_equipa_item(0);
-            if (down & KEY_Y)           ages_equipa_item(1);
+            if (down & KEY_X) ages_equipa_item(0);
+            if (down & KEY_Y) ages_equipa_item(1);
 
             if (down & (KEY_DLEFT | KEY_DRIGHT | KEY_DUP | KEY_DDOWN |
-                        KEY_A | KEY_X | KEY_Y))
+                        KEY_X | KEY_Y))
                 dirty = 1;
             continue;
         }
@@ -3154,8 +3173,8 @@ bool gb_platform_poll_events(GBContext* ctx)
 #else
     /* Ages: Start abre a pausa; Select e o toque abrem ITEMS; L abre GEAR; R
      * fica para o escudo do jogo. O toque nos botoes do rodape (GEAR/ITEMS),
-     * no botao MAPA e no botao de subpagina RINGS abre o menu na tela
-     * correspondente. Com a triforce na tela de baixo ou com o menu de
+     * no botao INFO, no painel do mapa e na coluna X/Y/B do CAMPO abre o menu
+     * na tela correspondente. Com a triforce na tela de baixo ou com o menu de
      * salvar/sair do proprio jogo aberto, nada e sequestrado: a entrada vai
      * inteira para o jogo. */
     if (g_idade_teclas_ignorar) {
@@ -3228,13 +3247,14 @@ bool gb_platform_poll_events(GBContext* ctx)
 
                 hidTouchRead(&t);
                 alvo = hud_ages_hit(&g_itens, t.px, t.py, &idx);
-                /* MAPA, GEAR, ITEMS e a subpagina RINGS aparecem na tela de
-                 * baixo mesmo com o menu fechado; o toque abre o menu ja na
-                 * tela correspondente. */
+                /* MAPA, GEAR, ITEMS, a subpagina RINGS e a coluna X/Y/B do
+                 * CAMPO aparecem na tela de baixo mesmo com o menu fechado; o
+                 * toque abre o menu ja na tela correspondente. */
                 if (alvo == HUD_AGES_ALVO_ABA_GEAR ||
                     alvo == HUD_AGES_ALVO_ABA_ITENS ||
                     alvo == HUD_AGES_ALVO_SUBPAGINA ||
-                    alvo == HUD_AGES_ALVO_MAPA) {
+                    alvo == HUD_AGES_ALVO_MAPA ||
+                    alvo == HUD_AGES_ALVO_CAMPO_ITENS) {
                     int nova_tela = HUD_AGES_ITENS;
 
                     if (alvo == HUD_AGES_ALVO_ABA_GEAR)

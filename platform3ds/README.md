@@ -22,13 +22,13 @@ paths.
 |---|---|
 | `3ds-toolchain.cmake` | CMake toolchain for devkitARM + libctru, without depending on devkitPro's `3DS.cmake` (which requires the MSYS cmake) |
 | `platform_3ds.c` | maintained copy of the libctru backend (this is the one the build uses) |
-| `platform_3ds.patch` | full diff of the backend against upstream (3,699 lines on 23/12/2026, including the 1.6.2 top-screen blanking when the LCD is off, the 1.6.6 Ages control bridge and the `GBRT_LENTO` diagnostic gate). Regenerate with `cd gbrecomp && git diff --output=../platform3ds/platform_3ds.patch -- runtime/src/platform_3ds.c`; `--output` writes bytes, while a PowerShell `>` would write UTF-16 and break `git apply`. The new files of the port (`boot_log.c`, `boot_log.h`, `sram.c`, `oracle_state.c`, `hud/`, `control_bridge.c`) do not go into it because they live outside the submodule |
+| `platform_3ds.patch` | full diff of the backend against upstream (3,719 lines on 25/12/2026, including the 1.6.2 top-screen blanking when the LCD is off, the 1.6.6 Ages control bridge, the 1.6.8 CAMPO menu flow and the `GBRT_LENTO` diagnostic gate). Regenerate with `cd gbrecomp && git diff --output=../platform3ds/platform_3ds.patch -- runtime/src/platform_3ds.c`; `--output` writes bytes, while a PowerShell `>` would write UTF-16 and break `git apply`. The new files of the port (`boot_log.c`, `boot_log.h`, `sram.c`, `oracle_state.c`, `hud/`, `control_bridge.c`) do not go into it because they live outside the submodule |
 | `control_bridge.c`, `control_bridge.h` | Ages ALBW control bridge: fixed B sword, fixed R shield, X/Y item channels and old-save migration |
 | `aplica-ponte-controle.mjs` | injects the two bridge calls into the generated Ages C; `build.sh` runs it on every build |
 | `control_bridge_test.c` | host test of the bridge, sentinels, parent-item slots, shield and save migration |
 | `boot_log.h`, `boot_log.c` | boot log at `sdmc:/gbrt-boot.log`, with an injected clock so that it can be tested on the PC |
 | `boot_log_test.c` | host test of the boot log (it needs neither devkitPro nor a 3DS) |
-| `hud/` | bottom screen: Ages menu (ITEMS default, RINGS subpage, read-only GEAR, MAP button, CONFIG and pause), Seasons four-tab menu, game HUD, item and ring names, icons extracted from the game, boot splash and host tests |
+| `hud/` | bottom screen: Ages CAMPO default, ITEMS, RINGS subpage, read-only GEAR, INFO, CONFIG and pause; Seasons four-tab menu; game HUD; item and ring names; icons extracted from the game; boot splash and host tests |
 | `CMakeLists.txt` | game build (`-DGAME=ages` or `-DGAME=seasons`) |
 | `build.sh` | builds one target and packages the `.3dsx` |
 | `test/video_test.c` | screen test app, it does not need a ROM |
@@ -200,6 +200,11 @@ It leaves the submodule's own submodules (`enet`, `imgui`, `mgbdis`) alone, and
 
 ## Ages bottom screen: GEAR read-only, RINGS inside ITEMS (16/12/2026, builds 1.6.0 and 1.6.1)
 
+> Historical note: this section records the 1.6.0/1.6.1 design. The 1.6.8
+> redraw below makes CAMPO the default face, moves MAPA to INFO, changes the
+> ITEMS/GEAR layout and drops the A/X assignment in ITEMS. The role split
+> (GEAR read-only, RINGS inside ITEMS) still holds.
+
 Oracle of Ages draws the redesigned bottom screen in `hud/hud_ages.c`, with the
 palette and design of the original Ages Start menu. The screen hierarchy follows
 the ALBW bottom screen's button roles rather than its art: **GEAR** is a
@@ -272,7 +277,8 @@ decision, not a pixel transposition of ALBW.
   overlays untouched. The 1.6.4 render set against 1.6.3 differs by 356 pixels in
   the box (236,16)-(301,31) on all 15 non-pause screens; the pause, QUIT and
   confirm screens are byte-identical, and the footer band is identical. `AG_VERDE`
-  and `gema_rupee()` stay in the file as unused helpers. The host test
+  and `gema_rupee()` stayed in the file as unused helpers through 1.6.7; the
+  1.6.8 CAMPO uses `gema_rupee()` again. The host test
   `hud_ages_test` does not assert the rupee: its 45 assertions cover the footer
   colors, the RINGS subpage, GEAR read-only and the MENU state, not this removal;
   the absence is covered by the render diff and the before/after crops.
@@ -400,8 +406,8 @@ and `ponte-final-biggoron` finished with `resultado=ok` and `escala=1.925`;
 captures and boot logs are in
 `C:\dev\out\albw-redesign\harness\out\bridge-1.6.6\`. The log records the
 migration and the parent-item creation for X and Y. Physical hardware was not
-tested in this round, and the lower-screen redraw (ITEMS, GEAR and PROGRESS) is
-the next front.
+tested in this round, and the lower-screen redraw (ITEMS, GEAR and PROGRESS) was
+delivered in 1.6.8.
 
 ## 1.6.7: unique X/Y and the A/B labels removed (23/12/2026)
 
@@ -419,6 +425,53 @@ the next front.
   X=06, Y=00; the `05-itens-baixo` shot shows the cards without A/B; the
   `06-gear-baixo` shot shows X/Y in GEAR. Physical hardware and the SD upload
   were not tested.
+
+## 1.6.8: lower-screen redraw (25/12/2026)
+
+The Ages bottom screen now follows the ALBW direction of the redraw study. The
+default face is **CAMPO**: a compact map on the left, the rupee counter and the
+X/Y/B cards on the right, an INFO button in the top band and the GEAR/ITEMS
+footer tabs inactive. The game still draws the top HUD and its own rupee
+counter; CAMPO is the resting state of the port's bottom screen, not a
+replacement for the game HUD.
+
+- **CAMPO** shows the world map (7x7 window) or the dungeon floor, the era or
+  floor name, the rupee count and the X/Y/B cards. The cards show the slot
+  letter, the icon and, when needed, the level (`L1`..`L3`) or `EMPTY`; item
+  names stay in ITEMS and GEAR. With no map data the panel shows `NO MAP` and
+  `IN THIS ROOM`. The footer tabs are drawn inactive but still open ITEMS/GEAR
+  when touched; SELECT and L are the physical shortcuts.
+- **ITEMS** keeps the 4x4 grid and the X/Y cards, now with the item name under
+  the icon (two lines when needed), RINGS and CLOSE in the top band, and the
+  hint `X:SET X  Y:SET Y  TAP:CARD  SEL:RINGS` (PT: `X:SET X Y:SET Y
+  TOQUE:CARTAO SEL:ANEIS`). A no longer assigns an item to X; A stays the
+  game's action button and the confirm button in RINGS.
+- **GEAR** has four cards (B, R, X, Y) with slot and level seals, the PROGRESS
+  panel (hearts, essences, heart pieces) and the RINGS panel. The old `VIEW
+  ONLY` label and the duplicate sword/shield cards are gone. GEAR stays
+  read-only. CONFIG opens from its top band.
+- **INFO** is the detailed map that used to be MAPA: world or dungeon map, era
+  or floor, column/row, seen count, room and ring. It has a CLOSE button.
+- **RINGS** stays a subpage of ITEMS; its top band now has ITEMS and CLOSE.
+  **CONFIG** stays a subpage of GEAR. CLOSE closes CONFIG back to GEAR; on the
+  other menu screens it closes the menu and returns to CAMPO. B closes CONFIG
+  first, then the menu.
+- **Touch:** the CAMPO map panel opens INFO, the X/Y/B column opens ITEMS, the
+  top INFO button opens INFO, and the footer tabs open GEAR/ITEMS. The tabs are
+  visually inactive in CAMPO but remain touchable.
+
+Proof: the host suite (`build-host-tests.sh`, including `hud_ages_test` with 86
+PASS and `hud_i18n_test`) passed. Azahar 2127.1 runs `redraw168` and
+`redraw168b` finished with `resultado=ok` and `escala=1.925`; captures and boot
+logs are in `C:\dev\out\albw-redesign\harness\out\redraw-1.6.8\` and
+`C:\dev\out\albw-redesign\harness\out\redraw-1.6.8-b\`. The runs used a crafted
+save with X=06 (boomerang) and Y=08 (Magnet Glove) and the captured boot log
+has no migration line. The
+shots cover CAMPO, ITEMS with wrapped long names, GEAR with B/R/X/Y and
+PROGRESS, CONFIG, CLOSE from CONFIG back to GEAR, B from CONFIG to GEAR and
+from GEAR to CAMPO, RINGS, INFO, and the touch paths (X card, map panel, tabs,
+SELECT and L). Physical hardware, the CIA install and the SD upload were not
+tested in this round; the 30 fps floor remains unmeasured.
 
 ## Wide top screen validation (15/12/2026)
 

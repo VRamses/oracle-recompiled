@@ -23,7 +23,8 @@ screens in use: top screen = the game at 3/2 scale (240x216 at (80,12), black
 border), or, with the opt-in wide build (`-DGBRT_VIEW_W=240`), the PPU's 240
 columns filling the whole 400x240 at 5/3 (400x240 exact, no distortion; each
 native pixel becomes a 2 or 1 px block per axis); bottom screen =
-a live HUD with inventory, a read-only gear overview and a map. At startup both screens show a
+a live HUD with a compact map (CAMPO), inventory (ITEMS), a read-only gear
+overview and a detailed map (INFO). At startup both screens show a
 Triforce splash, with nothing else on the screen, and the bottom screen keeps
 the Triforce while the game is still on its own logo, title screen and file
 select; the HUD only takes over once the game has actually started (the first
@@ -59,9 +60,12 @@ the `.sav`. Existing saves are migrated on first play: a regular item in A goes
 to X, a regular item in B goes to Y, and the sword and shield levels are kept.
 If both old slots hold the same item, it stays only in X. Since 1.6.7 X and Y
 reject any repeated item, and the small A/B labels were removed from the X/Y
-cards and from GEAR. The lower screen still uses the 1.6.5 layout, but the full
-redraw is the next step. The control model and the 1.6.7 fixes were validated in
-Azahar, not on physical hardware yet.
+cards and from GEAR. Since 1.6.8 the lower screen uses the ALBW-style redraw:
+CAMPO is the default face (compact map, rupees, X/Y/B cards, INFO), ITEMS
+assigns only X and Y, GEAR shows B/R/X/Y, PROGRESS and RINGS, and MAPA is now
+INFO. RINGS and CONFIG remain subpages of ITEMS and GEAR; B or CLOSE returns
+to CAMPO, with CONFIG closing back to GEAR first. The control model and the
+1.6.8 redraw were validated in Azahar, not on physical hardware yet.
 
 **This repository ships no game data.** You bring your own ROM and the
 community disassembly; the game-derived tables and icons are regenerated
@@ -69,10 +73,10 @@ locally:
 
 1. `git submodule update --init --recursive`
 2. Apply the runtime patch to the `gbrecomp` submodule. It is the diff of the
-   port against the pinned submodule commit (`9b6cb75`), 11 files, 4,519
-   insertions and 184 deletions (224,872 B, SHA256
-   `EB145B25309361F4A1503310AEB213478837DB03FE0D7DEB8AF214B782CAA9B8`). It was
-   regenerated on 23/12 and `git apply --check` passes on a clean worktree at
+   port against the pinned submodule commit (`9b6cb75`), 11 files, 4,539
+   insertions and 184 deletions (225,313 B, SHA256
+   `3C2B9F17A13A9A3AB77A0930FDC2DFD06E66ABBF1AE436DC94D143085F04D29F`). It was
+   regenerated on 25/12 and `git apply --check` passes on a clean worktree at
    `9b6cb75`:
 
    ```bash

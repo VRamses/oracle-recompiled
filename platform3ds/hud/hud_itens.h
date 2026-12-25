@@ -69,13 +69,14 @@ typedef struct {
 #define HUD_AGES_ANEIS  2    /* subpagina RINGS, dentro de ITENS */
 #define HUD_AGES_PAUSA  3
 #define HUD_AGES_GEAR   4    /* visao geral somente leitura */
+#define HUD_AGES_CAMPO  5    /* tela de campo, fora do menu */
 
 typedef struct {
     int aba;                        /* HUD_ABA_* */
     int jogo;                       /* 0 = Ages, 1 = Seasons (escolhe os icones) */
     uint8_t slot[HUD_ITENS_SLOTS];  /* id do item por slot, 0 = vazio */
     int slot_valido;                /* 1 = grade lida do WRAM com sanidade */
-    uint8_t item_a, item_b;         /* itens equipados nos botoes A e B */
+    uint8_t item_a, item_b;         /* Ages: itens X/Y da ponte; Seasons: A/B */
     int selecionado;                /* slot em foco, -1 = nenhum */
 
     /* Tudo que a aba MAPA mostra vem do hud_state_t que o HUD ja usa. */
@@ -111,8 +112,8 @@ typedef struct {
      * WRAM (ver oracle_read_rings); anel_sel e o indice na lista de aneis
      * obtidos (0..total-1), nao o id.
      *
-     * GEAR e somente leitura: item_a/item_b (ja lidos para os botoes) e os
-     * quatro campos abaixo sao o que ela mostra, alem dos aneis. Espada e
+     * GEAR e somente leitura: item_a/item_b (itens X/Y lidos para os cartoes)
+     * e os quatro campos abaixo sao o que ela mostra, alem dos aneis. Espada e
      * escudo usam 0 = ainda nao tem, 1..3 = nivel, -1 = valor ilegivel;
      * essencias = 0..8; heart_pieces = 0..3 pecas (a quarta vira coracao). */
     int ages_tela;                  /* HUD_AGES_* */
